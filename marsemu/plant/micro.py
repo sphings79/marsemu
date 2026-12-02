@@ -377,7 +377,7 @@ class MicroPlant:
 
     def _refresh_ntc(self) -> None:
         t1, t2 = self._ntc_tables()
-        if not (t1[0] < t1[-1] or t1[0] > t1[-1]):      # not scatter-loaded yet
+        if t1[0] == t1[-1]:                  # .data not copied to RAM yet
             return
         c = self.spec.temp_c
         a2 = self._v["ADC2"]
