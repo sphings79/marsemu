@@ -552,3 +552,34 @@ def test_b2500_setup_waits_out_the_firmware_hold_after_subscribing():
     sim.run(20)
     assert [p for _, p in sent] == ["cd=27,meter=3,mac=112233445566", "cd=18,md=1"]
     assert sent[0][0] > 3.0
+
+
+def test_full_lfp_pack_rests_below_the_charge_limit_and_reaches_it_charging():
+    """A full LFP cell rests at ~3.45 V and reaches 3.6 V only under charge current."""
+    from marsemu.plant.battery import LFP_CHARGE_KNEE_V, LFP_OCV_RESTING, _interp
+    p = LfpPack(cells_n=16, capacity_ah=50, soc=1.0, ocv_curve=lambda s: _interp(LFP_OCV_RESTING, s),
+                charge_knee_v=LFP_CHARGE_KNEE_V)
+    assert abs(p.voltage - 16 * 3.45) < 0.05
+    p.step(1.0, 10.0)
+    assert p.voltage > 57.5
+    assert abs(LfpPack(soc=0.5).voltage - LfpPack(soc=0.5, ocv_curve=lambda s: _interp(LFP_OCV_RESTING, s)).voltage) < 1e-9
+
+
+def test_battery_terminals_float_to_the_charge_limit_while_no_pack_takes_charge():
+    from types import SimpleNamespace
+    from marsemu.plant.venus3 import BatteryTerminals, VenusBoard
+    board = SimpleNamespace(pack=SimpleNamespace(voltage=55.2), charge_blocked=False,
+                            micro=SimpleNamespace(bms_chg_v=57.6), CELLS=16)
+    board.battery_voltage = lambda: VenusBoard.battery_voltage(board)
+    t = BatteryTerminals(board)
+    assert t.voltage == 55.2
+    board.charge_blocked = True
+    assert t.voltage == 57.6
+    board.micro.bms_chg_v = 0.0
+    assert abs(t.voltage - 57.6) < 1e-9          # no limit received yet: 3.6 V per cell
+
+
+def test_venus_micro_telemetry_reports_the_grid_permit_while_idle():
+    sim, bus, ctl, micro = _micro()
+    assert not micro.connected
+    assert struct.unpack_from("<H", micro.telemetry(), 0x16)[0] == 1
