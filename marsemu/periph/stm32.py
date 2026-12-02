@@ -790,6 +790,13 @@ class Fdcan(Base):
     # -- reception
     def _match(self, ident: int, xtd: bool):
         """Return the target FIFO (0/1) or None, applying filters like the hardware."""
+        return self._route(ident, xtd)[0]
+
+    def _route(self, ident: int, xtd: bool):
+        """(target FIFO 0/1 or None, the R1 bits the RX element gets for it): the
+        index of the filter that accepted the frame (FIDX, bits 30:24), or ANMF
+        (bit 31) when the global filter took a frame no filter matched.
+        Firmware routes on FIDX: HAL reports it as ``RxHeader.FilterIndex``."""
         gfc = self.regs.get(0x80, 0)
         if xtd:
             n, base = (gfc >> 24) & 0xF, _EXT_FLT
@@ -818,20 +825,20 @@ class Fdcan(Base):
             if not hit:
                 continue
             if fec in (1, 5):
-                return 0
+                return 0, i << 24
             if fec in (2, 6):
-                return 1
+                return 1, i << 24
             if fec == 3:
-                return None
+                return None, 0
             if fec in (4, 7):
                 continue
         anf = (gfc >> 2) & 3 if xtd else (gfc >> 4) & 3
-        return anf if anf < 2 else None
+        return (anf, 1 << 31) if anf < 2 else (None, 0)
 
     def inject(self, ident: int, data: bytes, xtd: bool = False) -> bool:
         if self.regs.get(0x18, 0) & 1:  # INIT: not on the bus
             return False
-        f = self._match(ident, xtd)
+        f, r1 = self._route(ident, xtd)
         if f is None:
             return False
         q = self.fifo[f]
@@ -839,7 +846,7 @@ class Fdcan(Base):
             self.regs[0x50] = self.regs.get(0x50, 0) | (1 << (2 + 3 * f))  # RFnL lost
             self.update_irq()
             return False
-        q.append((ident, bytes(data)[:8], xtd))
+        q.append((ident, bytes(data)[:8], xtd, r1))
         self.regs[0x50] = self.regs.get(0x50, 0) | (1 << (3 * f)) | ((1 << (1 + 3 * f)) if len(q) >= 3 else 0)
         self._load(f)
         self.update_irq()
@@ -850,10 +857,10 @@ class Fdcan(Base):
         q = self.fifo[f]
         if not q:
             return
-        ident, data, xtd = q[0]
+        ident, data, xtd, r1 = q[0]
         a = (_RXF0, _RXF1)[f]
         self._wr(a, (ident & 0x1FFFFFFF) | (1 << 30) if xtd else (ident & 0x7FF) << 18)
-        self._wr(a + 4, len(data) << 16)
+        self._wr(a + 4, r1 | len(data) << 16)
         d = data.ljust(8, b"\0")
         self._wr(a + 8, int.from_bytes(d[:4], "little"))
         self._wr(a + 12, int.from_bytes(d[4:], "little"))
