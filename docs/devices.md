@@ -5,7 +5,7 @@ What marsemu runs for each device, and what it models around the real firmware.
 | Device | Command | Real firmware | Modelled |
 |---|---|---|---|
 | Venus E 3.0 | `venus3 CONTROL BMS` | control, BMS | inverter board, pack |
-| Venus D | `venusd CONTROL BMS [--mppt MPPT]` | control, BMS (one per pack); MPPT with its image; inverter board with its image (library: `VenusD(..., micro=IMAGE)`) | packs (and inverter and MPPT without their images) |
+| Venus D | `venusd CONTROL BMS [--mppt MPPT] [--micro MICRO]` | control, BMS (one per pack); MPPT and inverter board with their images | packs (and inverter and MPPT without their images) |
 | Venus A | `venusa CONTROL BMS` | control, BMS (one per pack) | inverter with MPPT, packs |
 | Venus C/E | `venusce CONTROL BMS` | control, BMS | power stage at the control's pins |
 | Venus E Mini | `venusmini CONTROL` | control (with the battery management) | inverter, DC/DC, two-cell pack |
@@ -68,7 +68,7 @@ The firmware probes its phase, settles on it and regulates the grid to about
 ## Venus D
 
 Control 147–151, BMS 117/118, the inverter board — its own firmware on a
-model of the board with `VenusD(..., micro=IMAGE)` (see
+model of the board with `--micro` (see
 [Inverter board](#inverter-board-venus-d)), or the model with Micro 116's
 protocol — and the **PV/MPPT controller**, a fourth MCU on the CAN bus: its own
 firmware with `--mppt` (see [MPPT board](#mppt-board-venus-d-jupiter-c-plus)),
@@ -80,6 +80,7 @@ the control does with the PV power is its own logic.
 ```bash
 marsemu venusd CONTROL.bin BMS.bin --pv 600[,W,W,W]
 marsemu venusd CONTROL.bin BMS.bin --mppt VNSD-0/MPPT/104/*.bin --pv 400,300   # the MPPT's firmware too
+marsemu venusd CONTROL.bin BMS.bin --micro VNSD-0/Micro/116/*.bin               # the inverter board's firmware
 ```
 
 ```text
@@ -275,7 +276,7 @@ v.micro.set_grid(present=False, eps_load_w=300)    # a power cut with 300 W on t
 Where each part of the board model comes from (the firmware's register set-up,
 the code that reads each signal, or its closed-loop behaviour) and what is
 estimated: [`venusd-micro.md`](venusd-micro.md).  The board runs at about a
-quarter of real time (the 28 kHz loop); there is no CLI option for it yet.
+quarter of real time (the 28 kHz loop); on the command line it is `--micro`.
 
 ## MPPT board (Venus D, Jupiter C Plus)
 
