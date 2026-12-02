@@ -197,6 +197,9 @@ the running firmware:
 * Which node the zero-crossing comparator (COMP3 → TIM20) watches: the model
   captures at the grid voltage's zero crossings.
 * The second battery-side voltage (ADC5 IN9) is fed with the battery voltage.
+* The battery current channel's sign (+ = charging): the firmware then
+  reports battery power negative while discharging (telemetry 0x1C), and
+  nothing in it objects, but no second source confirms the direction.
 * Hardware protection comparators, fan, buzzer, LED: not modelled (fault
   lines held inactive, the latch status at "no fault").
 * The CT002 meter: the micro has no part in it (no meter protocol or strings in
