@@ -436,19 +436,27 @@ class AdcV2(Base):
             self.regs[0x00] = self.regs.get(0x00, 0) & ~v
             return
         if off == 0x08:  # CR
+            old = self.regs.get(0x08, 0)
             if v & (1 << 31):  # ADCAL completes instantly
                 v &= ~(1 << 31)
+            # ADEN and ADSTART are set by software and cleared by hardware: writing 0
+            # leaves them as they are (HAL's MODIFY_REG writes 0 to them when it sets
+            # another bit, e.g. ADSTART right after ADEN)
+            armed = old & 4
+            if not self.f0:
+                v |= old & 1
             if v & 1:
                 self.regs[0x00] = self.regs.get(0x00, 0) | 1  # ADRDY
             if v & 2:  # ADDIS
                 v &= ~3
+                armed = 0
             start = v & 4
             if v & 0x10:  # ADSTP: disarms a hardware-triggered sequence
-                start = 0
+                start = armed = 0
             v &= ~(4 | 0x10)
             hrtim = getattr(self.m, "hrtim", None)
             hw = not self.f0 and (self._cfgr() >> 10) & 3 and hrtim is not None and hrtim.active
-            if start and hw:
+            if (start or armed) and hw:
                 v |= 4  # ADSTART stays set: armed, converts on each trigger
             self.regs[0x08] = v
             if start and not hw:
