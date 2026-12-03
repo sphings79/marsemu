@@ -560,7 +560,7 @@ def test_stacked_packs_in_the_same_state_share_power_only_through_closed_mosfets
     packs = [LfpPack(cells_n=16, capacity_ah=50, soc=0.85) for _ in range(3)]
     mos = [{"charge": False, "discharge": False}, {"charge": False, "discharge": True},
            {"charge": True, "discharge": True}]
-    board = SimpleNamespace(_acc=0.0, packs=packs, pack=packs[0],
+    board = SimpleNamespace(_key_press=None, fronts=[None] * 3, _acc=0.0, packs=packs, pack=packs[0],
                             micro=SimpleNamespace(step=lambda now, dt: None, dc_power=1000.0),
                             dc_sources=[], mos_all=lambda: mos, charge_blocked=False, _v_bus=None)
     VenusBoard._tick(board, 0.0, 0.01)

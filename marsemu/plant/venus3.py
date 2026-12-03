@@ -599,6 +599,8 @@ class VenusBoard:
         return BmsFrontEnd(emu, pack, self.BMS_AMPS_PER_COUNT)
 
     def _tick(self, now: float, dt: float) -> None:
+        if self._key_press is not None and self.fronts[0] is not None:
+            self.fronts[0].set_chain_in(self._key_level())
         self._acc += dt
         if self._acc >= 0.01:            # power stage at 100 Hz
             dt, self._acc = self._acc, 0.0
@@ -644,10 +646,28 @@ class VenusBoard:
 
     def _chain_in(self, k: int) -> Optional[int]:
         """What drives pack ``k``'s coding input: the previous pack's output
-        as of the last slice (None for the first pack: nothing connected)."""
+        as of the last slice; for the first pack its key (None: never pressed)."""
         if k == 0:
-            return None
+            return self._key_level()
         return (self.bms_cans[k - 1].report or {}).get("chain_out", 0)
+
+    #: when the first pack's BMS key is held: (from, until), simulated seconds
+    _key_press: Optional[tuple] = None
+
+    def press_bms_key(self, seconds: float, delay: float = 0.0) -> None:
+        """Hold the first pack's BMS key for ``seconds``, starting ``delay`` s from
+        now.  The key is the pack's coding input (PB13): on the Venus D BMS
+        (117/118) a pack whose address is unset or 1 shuts the stack down after
+        3-6 s, codes it after 6-10 s (it takes address 1 and codes the packs
+        behind it) and restarts after more than 10 s; it acts when released."""
+        t0 = self.sim.now + delay
+        self._key_press = (t0, t0 + seconds)
+
+    def _key_level(self) -> Optional[int]:
+        if self._key_press is None:
+            return None
+        t0, t1 = self._key_press
+        return 1 if t0 <= self.sim.now < t1 else 0
 
     @property
     def time(self) -> float:
