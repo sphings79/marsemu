@@ -613,10 +613,13 @@ class VenusBoard:
             # that direction is closed (the BMS rotates one active pack at a time)
             want = "charge" if dc > 0 else "discharge"
             mos = self.mos_all()
-            live = [p for p, m in zip(self.packs, mos) if m.get(want)] or self.packs
-            total_ah = sum(p.capacity_ah for p in live)
-            for p in self.packs:
-                share = dc * p.capacity_ah / total_ah if p in live else 0.0
+            # (by position: LfpPack is a dataclass, two packs in the same state compare equal)
+            live = [bool(m.get(want)) for m in mos]
+            if not any(live):
+                live = [True] * len(self.packs)
+            total_ah = sum(p.capacity_ah for p, on in zip(self.packs, live) if on)
+            for p, on in zip(self.packs, live):
+                share = dc * p.capacity_ah / total_ah if on else 0.0
                 p.step(dt, p.current_for_power(share))
 
     def run(self, seconds: float, until=None) -> None:
