@@ -33,6 +33,7 @@ Protocol facts used here (Micro v119 / BMS v115 / Control v151):
 from __future__ import annotations
 
 import logging
+import math
 import struct
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence
@@ -613,18 +614,44 @@ class VenusBoard:
 
     #: whether every pack's charge MOSFET was open at the last step (see battery_voltage)
     charge_blocked = False
+    #: capacitance of the DC bus between the converters and the packs, F.  An effective
+    #: value: it stands for the DC-link capacitors plus how fast the converters'
+    #: constant-voltage loops react, and only matters while every charge MOSFET is open
+    BUS_CAP_F = 0.5
+    #: how far above the BMS charge voltage the bus may rise before the converters'
+    #: over-voltage protection cuts in (the surplus is then not delivered), V
+    BUS_OVP_MARGIN_V = 2.0
+    _v_bus: Optional[float] = None
 
     def battery_voltage(self) -> float:
         """The voltage at the battery terminals, as the DC/DC converters on them see
-        it.  While no pack takes charge current (every charge MOSFET open) the
-        terminals float up to what a charger drives them to: at least the BMS's
-        charge voltage limit, at which a charger's constant-voltage loop stops
-        delivering.  Otherwise the first pack's voltage."""
+        it: the first pack's voltage, or, while no pack takes charge current (every
+        charge MOSFET open), the DC bus.  The bus rises with what the converters
+        put in beyond what the others take out, until a charger's constant-voltage
+        loop backs off; it falls back to the packs' voltage as soon as more is taken
+        out than put in, because the packs then discharge through their discharge
+        MOSFETs."""
         v = self.pack.voltage
-        if self.charge_blocked:
-            limit = getattr(self.micro, "bms_chg_v", 0.0) or 3.6 * self.CELLS
-            v = max(v, limit)
+        if self.charge_blocked and self._v_bus is not None:
+            v = max(v, self._v_bus)
         return v
+
+    def _blocked_bus(self, dc: float, dt: float) -> float:
+        """Step the DC bus while every charge MOSFET is open: ``dc`` W go into it
+        (+) or are drawn from it (-) for ``dt`` s.  Returns the power the packs take
+        (<= 0: they can only discharge)."""
+        c = self.BUS_CAP_F
+        floor = self.pack.voltage
+        v0 = max(self._v_bus or floor, floor)
+        e = 0.5 * c * v0 * v0 + dc * dt
+        e_floor = 0.5 * c * floor * floor
+        if e <= e_floor:
+            # the packs hold the bus at their voltage and supply the rest
+            self._v_bus = floor
+            return (e - e_floor) / dt
+        limit = (getattr(self.micro, "bms_chg_v", 0.0) or 3.6 * self.CELLS) + self.BUS_OVP_MARGIN_V
+        self._v_bus = min(math.sqrt(2.0 * e / c), max(limit, floor))
+        return 0.0
 
     @property
     def terminals(self) -> "BatteryTerminals":
@@ -649,8 +676,10 @@ class VenusBoard:
             # pack whose BMS has not said yet counts as closed
             chg = [m.get("charge", True) for m in mos]
             self.charge_blocked = not any(chg)
-            if dc > 0 and self.charge_blocked:
-                dc = 0.0     # nothing takes it: the chargers see the blocked terminals and back off
+            if self.charge_blocked:
+                dc = self._blocked_bus(dc, dt)
+            else:
+                self._v_bus = None
             if len(self.packs) == 1:
                 self.pack.step(dt, self.pack.current_for_power(dc))
                 return
