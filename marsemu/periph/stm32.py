@@ -214,9 +214,22 @@ class UsartV2(n32.Usart):
         brr = self.regs.get(self.O_BRR, 0)
         if not brr:
             return 115200
+        clk = self.kernel_clock()
         if self.name.startswith("LPUART"):
-            return max(300, int(256 * self.m.clock.hz / brr))
-        return max(1200, int(self.m.clock.hz / brr))
+            return max(300, int(256 * clk / brr))
+        return max(1200, int(clk / brr))
+
+    #: STM32G4: position of each UART's clock selection in RCC_CCIPR
+    CCIPR_SHIFT = {"USART1": 0, "USART2": 2, "USART3": 4, "UART4": 6, "UART5": 8, "LPUART1": 10}
+
+    def kernel_clock(self) -> int:
+        """The UART's kernel clock: the CPU's (the APBs run undivided on these
+        boards), or HSI16 where the firmware selected it."""
+        rcc = self.m.bus.peripherals.get("RCC")
+        shift = self.CCIPR_SHIFT.get(self.name)
+        if isinstance(rcc, RccG4) and shift is not None and (rcc.regs.get(0x88, 0) >> shift) & 3 == 2:
+            return 16_000_000
+        return self.m.clock.hz
 
     RXFT, TXFT = 1 << 26, 1 << 27
 
@@ -391,6 +404,8 @@ class TimerG4(n32.Timer):
     def __init__(self, machine, name, base):
         #: ADCs armed for this timer's TRGO
         self.trgo_adcs = set()
+        if name in ("TIM2", "TIM5"):
+            self.COUNT_MASK = 0xFFFFFFFF
         super().__init__(machine, name, base)
 
     def _trgo(self) -> bool:

@@ -255,3 +255,30 @@ def test_adc_converts_on_a_timer_trgo():
     tim.write32(0x04, 0)                               # TRGO back to "reset": no more triggers
     tim._update()
     assert len(done) == 5
+
+
+def _g4():
+    from marsemu.periph import stm32
+    m = Machine(hz=170_000_000, sram_size=128 * 1024)
+    stm32.build_g4(m, uid=bytes(12))
+    return m
+
+
+def test_g4_uart_baud_follows_its_selected_clock():
+    """RCC_CCIPR selects each UART's kernel clock; the Venus E Mini's inverter
+    board runs UART5 from HSI16."""
+    m = _g4()
+    u = m.bus.get("UART5")
+    u.write32(0x0C, 833)
+    assert u.baud() == 170_000_000 // 833
+    m.bus.get("RCC").write32(0x88, 2 << 8)
+    assert u.baud() == 16_000_000 // 833               # 19200
+
+
+def test_g4_tim2_counts_to_32_bits():
+    m = _g4()
+    for name, period in (("TIM2", 1_000_000), ("TIM3", 1_000_000 & 0xFFFF)):
+        t = m.bus.get(name)
+        t.write32(0x28, 169)
+        t.write32(0x2C, 999_999)
+        assert t.period() == 170 * period, name

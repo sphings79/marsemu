@@ -102,3 +102,19 @@ def test_ucos_idle_task_loop_is_found():
 
 def test_no_idle_task_name_no_loop():
     assert find_idle_loop(ucos_image().replace(b"uC/OS-III Idle Task", b"uC/OS-III Fast Task"), BASE) is None
+
+
+def test_super_loop_of_a_bare_metal_main():
+    """A main loop of calls only (with tests of their results) is found; one that
+    also changes a register, or has few calls, is not."""
+    from marsemu.analysis.idle import find_super_loop
+    bl = struct.pack("<HH", 0xF000, 0xF900)
+    pad = struct.pack("<H", 0xBF00) * 20
+
+    def image(body):
+        n = len(body) // 2
+        return pad + body + struct.pack("<H", 0xE000 | (-(n + 2) & 0x7FF)) + pad
+    assert find_super_loop(image(bl * 9), 0x08008000) == 0x08008000 + 40
+    assert find_super_loop(image(bl * 2 + struct.pack("<H", 0xB188) + bl * 8), 0x08008000) == 0x08008000 + 40
+    assert find_super_loop(image(bl * 3), 0x08008000) is None
+    assert find_super_loop(image(bl * 5 + struct.pack("<H", 0x3401) + bl * 5), 0x08008000) is None

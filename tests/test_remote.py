@@ -64,3 +64,50 @@ def test_a_child_that_died_is_reported_not_waited_for(tmp_path):
     with pytest.raises(RuntimeError, match="bms exited"):
         r.start(0.001)
         r.finish()
+
+
+# ------------------------------------------------------------- boards on UARTs
+def _uart_build(saved_path):
+    """A stand-in MCU that answers every byte on UART5 one higher, 2 ms later."""
+    clock = SimpleNamespace(hz=1_000_000, cycles=0, due=[])
+    clock.at = lambda when, fn, name: clock.due.append((when, fn))
+
+    class Uart:
+        def __init__(self):
+            self.tx_listeners, self.device = [], object()
+
+        def inject(self, data):
+            clock.due.append((clock.cycles + 2000, lambda: [fn(bytes(b + 1 for b in data)) for fn in self.tx_listeners]))
+    uart = Uart()
+
+    def run(cycles):
+        end = clock.cycles + cycles
+        while clock.due and min(clock.due, key=lambda d: d[0])[0] <= end:
+            job = min(clock.due, key=lambda d: d[0])
+            clock.due.remove(job)
+            clock.cycles = job[0]
+            emu.time = clock.cycles / clock.hz
+            job[1]()
+        clock.cycles = end
+        emu.time = end / clock.hz
+    emu = SimpleNamespace(machine=SimpleNamespace(bus=SimpleNamespace(get=lambda name: uart), clock=clock, run=run),
+                          time=0.0, taps={}, save_state=lambda: open(saved_path, "w").write("saved"))
+    seen = []
+    return emu, SimpleNamespace(apply=seen.append, report=lambda: list(seen))
+
+
+@pytest.mark.parametrize("parallel", [False, pytest.param(True, marks=pytest.mark.skipif(
+    not hasattr(os, "fork"), reason="needs fork"))])
+def test_uart_board_exchanges_bytes_and_state_each_slice(tmp_path, parallel):
+    from marsemu.plant.remote import RemoteUartMcu
+    got = []
+    r = RemoteUartMcu("board", _uart_build, (str(tmp_path / "state"),), {"UART5": lambda t, d: got.append((t, d))},
+                      state=lambda: "state", parallel=parallel)
+    r.receive("UART5", 0.003, b"\x10\x20")
+    for k in (1, 2):
+        r.start(0.005 * k)
+        r.finish()
+    assert got == [(0.005, b"\x11\x21")]
+    assert r.report == ["state", "state"]
+    r.close()
+    assert (tmp_path / "state").read_text() == "saved"
