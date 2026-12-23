@@ -383,6 +383,41 @@ class I2cV2(Base):
 
 
 # --------------------------------------------------------------------------- ADC
+class TimerG4(n32.Timer):
+    """A timer whose update event can trigger ADC conversions (TRGO, with
+    CR2.MMS = 2 "update"), the way firmware paces a control loop from TIM1 or
+    TIM2.  The other master modes (compare references) are not modelled."""
+
+    def __init__(self, machine, name, base):
+        #: ADCs armed for this timer's TRGO
+        self.trgo_adcs = set()
+        super().__init__(machine, name, base)
+
+    def _trgo(self) -> bool:
+        return bool(self.trgo_adcs) and (self.regs.get(0x04, 0) >> 4) & 7 == 2
+
+    def _listened(self) -> bool:
+        return self._trgo() or super()._listened()
+
+    def write32(self, off, v):
+        was = self._listened()
+        super().write32(off, v)
+        if off == 0x04 and was != self._listened():
+            self._restart()
+
+    def arm_adc(self, adc, on: bool) -> None:
+        was = self._listened()
+        (self.trgo_adcs.add if on else self.trgo_adcs.discard)(adc)
+        if was != self._listened():
+            self._restart()
+
+    def _update(self) -> None:
+        super()._update()
+        if self._trgo():
+            for adc in sorted(self.trgo_adcs, key=lambda a: a.name):
+                adc._convert()
+
+
 class AdcV2(Base):
     """G4/F0 ADC: ADEN/ADRDY handshake, ADCAL, software start, DMA."""
 
@@ -393,6 +428,7 @@ class AdcV2(Base):
         self.f0 = f0
         self.provider = None
         self.ev = None
+        self._armed_timer = None
         super().__init__(machine, name, base, irqs={})
         self.size = 0x100 if not f0 else 0x400
         self._extsel = self.HRTIM_EXTSEL.get(name, {})
@@ -455,14 +491,32 @@ class AdcV2(Base):
                 start = armed = 0
             v &= ~(4 | 0x10)
             hrtim = getattr(self.m, "hrtim", None)
-            hw = not self.f0 and (self._cfgr() >> 10) & 3 and hrtim is not None and hrtim.active
+            timer = self._trigger_timer()
+            hw = timer is not None or (not self.f0 and (self._cfgr() >> 10) & 3 and hrtim is not None and hrtim.active)
             if (start or armed) and hw:
                 v |= 4  # ADSTART stays set: armed, converts on each trigger
+            if timer is not self._armed_timer or timer is not None:
+                if self._armed_timer is not None and self._armed_timer is not timer:
+                    self._armed_timer.arm_adc(self, False)
+                if timer is not None:
+                    timer.arm_adc(self, bool(v & 4))
+                self._armed_timer = timer
             self.regs[0x08] = v
             if start and not hw:
                 self._convert()
             return
         self.regs[off] = v
+
+    #: regular-group EXTSEL values of the timers' TRGO outputs, the same for all five ADCs
+    #: (RM0440 tables 163/164)
+    TRGO_EXTSEL = {4: "TIM3", 7: "TIM8", 9: "TIM1", 11: "TIM2", 12: "TIM4", 13: "TIM6", 14: "TIM15", 30: "TIM7"}
+
+    def _trigger_timer(self):
+        """The timer whose TRGO triggers this ADC's regular group, or None."""
+        cfgr = self._cfgr()
+        if self.f0 or not (cfgr >> 10) & 3:
+            return None
+        return self.m.bus.peripherals.get(self.TRGO_EXTSEL.get((cfgr >> 5) & 0x1F, ""))
 
     #: regular-group EXTSEL values of the HRTIM ADC triggers (RM0440 tables 163/164)
     HRTIM_EXTSEL = {"ADC1": {21: 1, 22: 3}, "ADC2": {21: 1, 22: 3},
@@ -908,7 +962,7 @@ def build_g4(machine, uid: bytes, flash_kb: int = 512) -> None:
         elif name.startswith("I2C"):
             p = I2cV2(machine, name, base)
         elif name.startswith("TIM"):
-            p = n32.Timer(machine, name, base)
+            p = TimerG4(machine, name, base)
         elif name.startswith("SPI"):
             p = n32.Spi(machine, name, base)
         elif name in ("ADC1", "ADC2", "ADC3", "ADC4", "ADC5"):

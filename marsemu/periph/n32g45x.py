@@ -756,8 +756,12 @@ class Timer(Base):
             self.t0 = self.m.clock.cycles
             # only schedule real events when someone listens (IRQ or DMA);
             # otherwise the update flag is derived lazily from elapsed time
-            if self.regs.get(0x0C, 0) & 0x1F1F:
+            if self._listened():
                 self.ev = self.m.clock.after(self.period(), self._update, self.name)
+
+    def _listened(self) -> bool:
+        """Whether an update needs a clock event: an interrupt or DMA request is enabled."""
+        return bool(self.regs.get(0x0C, 0) & 0x1F1F)
 
     def _update(self) -> None:
         self.overflows += 1
@@ -766,7 +770,7 @@ class Timer(Base):
         self.ev = None
         if self.regs.get(0x00, 0) & 0x8:  # one-pulse mode
             self.regs[0x00] &= ~1
-        elif self.regs.get(0x0C, 0) & 0x1F1F:
+        elif self._listened():
             self.ev = self.m.clock.after(self.period(), self._update, self.name)
         self.update_irq()
 

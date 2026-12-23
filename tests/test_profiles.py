@@ -166,3 +166,14 @@ def test_venus_ce_settings_eeprom_on_the_stm32_i2c():
     b.machine.reset()
     xfer(2, data=(0x00, 0x2B))
     assert xfer(1, read=True) == [156]
+
+
+def test_header_padded_with_extra_f():
+    """A shorter size field is made up for with more F at the end (the Mini's inverter board)."""
+    app = struct.pack("<II", 0x20020000, 0x08008201) + b"\x00" * 90000
+    header = f"VNSEMINI-0_INV_V114_{len(app)}_1E_".encode()
+    header = header.ljust(32, b"F")
+    img = header + app
+    assert ota_header(img) == {"device_type": "VNSEMINI-0", "board": "INV", "version": 276,
+                               "size": len(app), "checksum": 0x1E}
+    assert strip_header(img) == app

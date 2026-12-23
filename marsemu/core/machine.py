@@ -536,6 +536,24 @@ class Machine:
             return 2
         return 0
 
+    def _step_over_store(self, pc: int, size: int) -> None:
+        """Continue after a store that already reached its peripheral.  A
+        store-exclusive also reports success (0) in its status register, which
+        the stopped instruction did not get to write; without it, the
+        LDREX/STREX loops of HAL's atomic register updates store a second time
+        after the interrupt, e.g. re-enable a UART's transmit interrupt that
+        the handler has just turned off."""
+        if size == 4:
+            hw, hw2 = struct.unpack("<HH", self.read(pc, 4))
+            rd = None
+            if hw & 0xFFF0 == 0xE840:                              # STREX Rd, Rt, [Rn, #imm]
+                rd = hw2 >> 8 & 0xF
+            elif hw & 0xFFF0 == 0xE8C0 and hw2 & 0x0FE0 == 0x0F40:   # STREXB/STREXH Rd, Rt, [Rn]
+                rd = hw2 & 0xF
+            if rd is not None and rd < 13:
+                self.rw(A.UC_ARM_REG_R0 + rd, 0)
+        self.rw(A.UC_ARM_REG_PC, (pc + size) | 1)
+
     def install_unmask_exits(self, image: bytes, base: int) -> int:
         """Stop right *before* every ``cpsie i`` / ``msr primask|basepri|faultmask``.
 
@@ -605,7 +623,7 @@ class Machine:
                     return True  # let the main loop report it
                 self.running = False
                 if self._early and self._early_pc and self.rr(PC) == self._early_pc[0]:
-                    self.rw(PC, (self._early_pc[0] + self._early_pc[1]) | 1)
+                    self._step_over_store(*self._early_pc)
                 self._early_pc = None
                 if self._stop or self._reset_req or self._sleeping:
                     return True
@@ -775,7 +793,7 @@ class Machine:
                     self.early_stops += 1
                     if self._early_pc and npc == self._early_pc[0]:
                         # the store already happened: step over it
-                        self.rw(PC, (npc + self._early_pc[1]) | 1)
+                        self._step_over_store(*self._early_pc)
                     self._early_pc = None
                     if self._stall_req:
                         self._stall_req = False

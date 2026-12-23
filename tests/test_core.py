@@ -204,3 +204,54 @@ def test_peripheral_errors_stop_the_emulation():
     uart.read32 = broken
     with pytest.raises(RuntimeError, match="model bug"):
         m.uc.emu_start(BASE + 0x401, 0, count=20)
+
+
+def test_store_exclusive_interrupted_by_its_own_effect_happens_once():
+    """HAL's atomic register updates: LDREX/STREX sets TXEIE, the interrupt is
+    taken at once and its handler turns TXEIE off again.  The interrupted STREX
+    has succeeded, so the loop must not run (and enable it) a second time."""
+    # movs r2,#1 ; loop: ldrex r1,[r0] ; orr r1,#0x80 ; strex r2,r1,[r0] ; cmp r2,#0 ; bne loop ; b .
+    main = thumb(0x2201, 0xE850, 0x1F00, 0xF041, 0x0180, 0xE840, 0x1200, 0x2A00, 0xD1F7, 0xE7FE)
+    m, img = make(main, {16 + 37: BASE + 0x500})
+    # ldr r3,[r0] ; bic r3,#0x80 ; str r3,[r0] ; adds r6,#1 ; bx lr
+    img[0x500:0x50C] = thumb(0x6803, 0xF023, 0x0380, 0x6003, 0x3601, 0x4770)
+    boot(m, img)
+    cr1 = 0x4001380C
+    m.rw(m_reg("r0"), cr1)
+    m.rw(m_reg("r6"), 0)
+    m.bus.write(0xE000E104, 1 << (37 - 32))            # NVIC: USART1
+    m.bus.write(cr1, 0x2008)                           # UE, TE
+    m.run(cycles=5000)
+    assert m.reg("r6") == 1
+    assert m.reg("r2") == 0
+    assert not m.bus.read(cr1) & 0x80
+
+
+def m_reg(name: str) -> int:
+    import unicorn.arm_const as A
+    return getattr(A, "UC_ARM_REG_" + name.upper())
+
+
+def test_adc_converts_on_a_timer_trgo():
+    """STM32G4: ADSTART with a timer trigger only arms the ADC; it converts on
+    the timer's updates while the timer's TRGO is set to "update"."""
+    from marsemu.periph import stm32
+    m = Machine(hz=170_000_000, sram_size=128 * 1024)
+    stm32.build_g4(m, uid=bytes(12))
+    tim, adc = m.bus.get("TIM1"), m.bus.get("ADC1")
+    done = []
+    adc._convert = lambda: done.append(m.clock.cycles)
+    adc.write32(0x0C, 1 << 10 | 9 << 5)                # CFGR: EXTEN rising, EXTSEL TIM1_TRGO
+    adc.write32(0x08, 0x10000001)                      # ADEN
+    adc.write32(0x08, 0x10000005)                      # ADSTART
+    assert done == [] and adc.read32(0x08) & 4
+    tim.write32(0x28, 16)                              # PSC, ARR: 17 * 400 cycles
+    tim.write32(0x2C, 399)
+    tim.write32(0x04, 2 << 4)                          # MMS: update
+    tim.write32(0x00, 1)
+    for _ in range(5):
+        tim._update()
+    assert len(done) == 5
+    tim.write32(0x04, 0)                               # TRGO back to "reset": no more triggers
+    tim._update()
+    assert len(done) == 5
