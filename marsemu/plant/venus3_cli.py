@@ -524,6 +524,8 @@ def cmd_venus3(args) -> int:
         from .micro import MicroBoardSpec
         extra["micro"] = args.micro
         extra["micro_kwargs"] = {"spec": MicroBoardSpec(temp_c=args.temp)}
+        if args.state_dir:
+            extra["micro_kwargs"]["eeprom_path"] = os.path.join(args.state_dir, "micro_eeprom.bin")
     if args.cmd == "b2500":
         extra["inverter_w"] = [float(x) for x in args.inverter_w.split(",")]
         extra["extension_packs"] = args.extension_packs

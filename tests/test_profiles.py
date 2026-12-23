@@ -1,5 +1,6 @@
 """Images with an OTA header (Venus E Mini) are recognised and placed like the bootloader does."""
 import struct
+from types import SimpleNamespace
 
 from marsemu.cli import image_info
 from marsemu.profiles import detect, load_base, ota_header, strip_header
@@ -177,3 +178,13 @@ def test_header_padded_with_extra_f():
     assert ota_header(img) == {"device_type": "VNSEMINI-0", "board": "INV", "version": 276,
                                "size": len(app), "checksum": 0x1E}
     assert strip_header(img) == app
+
+
+def test_a_board_without_a_state_dir_still_saves_its_eeprom():
+    """An inverter board's process has no state directory of its own, only the
+    file its EEPROM was given; it was never written."""
+    from marsemu.emulator import Emulator
+    saved = []
+    emu = SimpleNamespace(persist=[SimpleNamespace(save=lambda: saved.append(1))], _paths=lambda: (None, None))
+    Emulator.save_state(emu)
+    assert saved == [1]
