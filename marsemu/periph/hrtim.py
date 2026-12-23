@@ -43,7 +43,7 @@ class HrtimUnit(Base):
         self.register_levels()
 
     # timer registers: CR 0x00, ISR 0x04, ICR 0x08, DIER 0x0C, CNT 0x10, PER 0x14, REP 0x18, CMP1 0x1C,
-    # CMP1C 0x20, CMP2 0x24, CMP3 0x28, CMP4 0x2C
+    # CMP1C 0x20, CMP2 0x24, CMP3 0x28, CMP4 0x2C, CR2 0x6C
     CMP_OFF = (0x1C, 0x24, 0x28, 0x2C)
 
     def period_ticks(self) -> int:
@@ -53,8 +53,10 @@ class HrtimUnit(Base):
         return self.regs.get(0x00, 0) & 7
 
     def period_cycles(self) -> float:
-        """Period in f_HRTIM (= CPU) cycles."""
+        """Period in f_HRTIM (= CPU) cycles; counting up and down takes two ``PERxR``."""
         per = self.period_ticks()
+        if self.key != "M" and self.regs.get(0x6C, 0) & 0x10:       # TIMxCR2.UDM
+            per *= 2
         return per * (1 << self.ckpsc()) / 32.0 if per else 0.0
 
     def frequency(self) -> float:
@@ -89,7 +91,7 @@ class HrtimUnit(Base):
         if off == 0x04:
             return
         self.regs[off] = v
-        if off in (0x00, 0x0C, 0x14) and self.hrtim:
+        if off in (0x00, 0x0C, 0x14, 0x6C) and self.hrtim:
             self.hrtim.update()
 
     # clock

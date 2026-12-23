@@ -174,6 +174,43 @@ def test_venus_mini_tapers_and_ends_a_charge():
         v.close()
 
 
+@pytest.mark.firmware
+def test_venus_mini_with_its_inverter_and_dcdc_firmware():
+    """All three boards of a Venus E Mini on their firmware: the DC/DC starts
+    the bus from the battery, the inverter tests its relays and connects, the
+    control's 800 W probe finds the phase, then the inverter regulates on the
+    meter; when the grid fails it keeps the backup socket up."""
+    from marsemu.plant.battery import LfpPack
+    from marsemu.plant.venus3_cli import House, configure_self_consumption, connect_house
+    from marsemu.plant.venusmini import VenusMini
+    boards = [sorted(glob.glob(f"{EXTRA}/**/VNSEMINI-0/{b}/*.bin", recursive=True)) for b in ("Micro/276", "DCDC/269")]
+    if not all(boards):
+        pytest.skip("Venus E Mini Micro 276 / DCDC 269 not in the archive (MARSEMU_ARCHIVE)")
+    v = VenusMini(_mini_image(), micro=boards[0][0], dcdc=boards[1][0], pack=LfpPack(cells_n=2, capacity_ah=314, soc=0.6))
+    house = House({"A": 600.0})
+    connect_house(v, house)
+    configure_self_consumption(v)
+    st = v.power.status
+    try:
+        v.run(15, until=lambda: st()["vbus"] > 380)
+        assert 380 < st()["vbus"] < 400, "the DC/DC starts the bus from the battery"
+        v.run(35, until=lambda: all(st()["relays"]))
+        assert st()["relays"] == [1, 1, 1], "should connect after its relay test"
+        assert v.dcdc.version == 269 and v.inverter.version == 276
+        v.run(15, until=lambda: v.ac_power > 750)
+        assert 750 < v.ac_power < 900, "the phase detection's 800 W"
+        v.run(40, until=lambda: v.inverter.mode == 0 and abs(house.grid()["A"]) < 100)
+        assert v.inverter.mode == 0 and abs(house.grid()["A"]) < 100, f"grid {house.grid()}"
+        assert v.power.inverter.dc_power < -1.03 * v.ac_power, "the battery also covers the losses"
+        v.power.set_grid(present=False, load_w=200)
+        v.run(4)
+        assert st()["relays"][0] == 0 and 150 < st()["backup_w"] < 230, st()
+        assert [f for f in st()["faults"] if f != "0"] == ["2000000"], "only the grid's failure is reported"
+        assert v.control.machine.reset_count == 1
+    finally:
+        v.close()
+
+
 def _venus3_images():
     if not EXTRA:
         pytest.skip("set MARSEMU_ARCHIVE to a firmware archive")
@@ -590,6 +627,13 @@ MICRO = os.environ.get("MARSEMU_MICRO", "")
 MICRO_FLOOR = int(os.environ.get("MARSEMU_MICRO_FLOOR", "12"))
 
 
+def _e3_micro_image():
+    imgs = sorted(glob.glob(f"{EXTRA}/**/VNSE3-0/Micro/119/*.bin", recursive=True)) if EXTRA else []
+    if not imgs:
+        pytest.skip("Venus E 3.0 Micro 119 not in the archive (MARSEMU_ARCHIVE)")
+    return imgs[0]
+
+
 def _micro_image():
     if MICRO:
         return MICRO
@@ -604,11 +648,12 @@ class _MicroBench:
     frames played to it: BMS frames 1 ms apart every 0.5 s, then the power
     command."""
 
-    def __init__(self, **spec):
-        from marsemu.plant.micro import MicroBoardSpec, MicroPlant
-        self.emu = Emulator(open(_micro_image(), "rb").read(), profile="aux-g4")
+    def __init__(self, path=None, **spec):
+        from marsemu.plant.micro import MicroBoardSpec, MicroPlant, board_io
+        image = open(path or _micro_image(), "rb").read()
+        self.emu = Emulator(image, profile="aux-g4")
         self.pack = type("Pack", (), {"voltage": 52.8})()
-        self.plant = MicroPlant(self.emu, self.pack, MicroBoardSpec(**spec))
+        self.plant = MicroPlant(self.emu, self.pack, MicroBoardSpec(**spec), io=board_io(image))
         self.m = self.emu.machine
         self.can = self.m.bus.get("FDCAN1")
         self.telemetry = {}
@@ -724,6 +769,46 @@ def test_venus_d_with_its_micro_firmware_on_can():
         assert mi.version, "no version reply from the micro"
         assert struct.unpack_from("<H", mi.telemetry_raw, 0x10)[0] in range(2290, 2320), "grid voltage"
         assert struct.unpack_from("<h", mi.telemetry_raw, 0x24)[0] > 0, "discharge limit from the BMS"
+        assert (mi.err1, mi.err2) == (0, 0)
+    finally:
+        v.close()
+
+
+@pytest.mark.firmware
+def test_venus_e3_micro_firmware_feeds_the_grid_and_charges_from_it():
+    """The Venus E 3.0's inverter board, the Venus D's design with its own
+    sensor scales: what it reports has to match what the model delivers."""
+    from marsemu.plant.micro import IO_E3
+    b = _MicroBench(_e3_micro_image())
+    assert b.plant.io is IO_E3
+    b.run(3)
+    b.power = 1000
+    b.run(10)
+    st = b.plant.status()
+    assert st["grid_relays"] == [1, 1] and 420 < st["vbus"] < 460, st
+    assert 900 < st["ac_w"] < 1050, st
+    grid_v, grid_hz = struct.unpack_from("<HH", b.block(), 0x10)
+    assert 2290 <= grid_v <= 2320 and grid_hz == 500
+    grid_w, _, dc_w, bat_v = struct.unpack_from("<hhhH", b.block(), 0x18)
+    assert abs(grid_w - 1000) < 50, f"firmware's grid power {grid_w}"
+    assert abs(dc_w - st["bat_w"]) < 80 and abs(bat_v - 528) <= 3, f"battery {dc_w} W, {bat_v / 10} V, model {st}"
+    b.power = -800
+    b.run(8)
+    st = b.plant.status()
+    assert st["ac_w"] < -650 and st["bat_w"] > 600, st
+
+
+@pytest.mark.firmware
+def test_venus_e3_with_its_micro_firmware_on_can():
+    """Venus E 3.0: control 151, its BMS and the inverter board's firmware."""
+    from marsemu.plant.venus3 import VenusE3
+    ctl, bms = _venus3_images()
+    v = VenusE3(ctl, bms, micro=_e3_micro_image())
+    try:
+        mi = v.micro
+        v.run(20, until=lambda: mi.version is not None and mi.telemetry_raw)
+        assert mi.version == 119
+        assert struct.unpack_from("<H", mi.telemetry_raw, 0x10)[0] in range(2290, 2320), "grid voltage"
         assert (mi.err1, mi.err2) == (0, 0)
     finally:
         v.close()

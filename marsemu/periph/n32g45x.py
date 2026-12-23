@@ -728,6 +728,9 @@ class Timer(Base):
                 out[n] = False
         return out
 
+    #: the counter's width
+    COUNT_MASK = 0xFFFF
+
     #: timers on APB2 (the rest are on APB1)
     APB2_TIMERS = ("TIM1", "TIM8")
 
@@ -745,7 +748,7 @@ class Timer(Base):
 
     def period(self) -> int:
         psc = self.regs.get(0x28, 0) & 0xFFFF
-        arr = self.regs.get(0x2C, 0xFFFF) & 0xFFFF
+        arr = self.regs.get(0x2C, 0xFFFF) & self.COUNT_MASK
         return (psc + 1) * (arr + 1) * self.core_cycles_per_tick()
 
     def _restart(self) -> None:
@@ -756,8 +759,12 @@ class Timer(Base):
             self.t0 = self.m.clock.cycles
             # only schedule real events when someone listens (IRQ or DMA);
             # otherwise the update flag is derived lazily from elapsed time
-            if self.regs.get(0x0C, 0) & 0x1F1F:
+            if self._listened():
                 self.ev = self.m.clock.after(self.period(), self._update, self.name)
+
+    def _listened(self) -> bool:
+        """Whether an update needs a clock event: an interrupt or DMA request is enabled."""
+        return bool(self.regs.get(0x0C, 0) & 0x1F1F)
 
     def _update(self) -> None:
         self.overflows += 1
@@ -766,7 +773,7 @@ class Timer(Base):
         self.ev = None
         if self.regs.get(0x00, 0) & 0x8:  # one-pulse mode
             self.regs[0x00] &= ~1
-        elif self.regs.get(0x0C, 0) & 0x1F1F:
+        elif self._listened():
             self.ev = self.m.clock.after(self.period(), self._update, self.name)
         self.update_irq()
 
@@ -788,7 +795,7 @@ class Timer(Base):
         if off == 0x24:
             if self.regs.get(0x00, 0) & 1:
                 psc = ((self.regs.get(0x28, 0) & 0xFFFF) + 1) * self.core_cycles_per_tick()
-                arr = (self.regs.get(0x2C, 0xFFFF) & 0xFFFF) + 1
+                arr = (self.regs.get(0x2C, 0xFFFF) & self.COUNT_MASK) + 1
                 return ((self.m.clock.cycles - self.t0) // psc) % arr
             return self.regs.get(0x24, 0)
         if off == 0x10 and self.ev is None and self.regs.get(0x00, 0) & 1:

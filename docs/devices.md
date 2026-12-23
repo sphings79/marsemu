@@ -4,11 +4,11 @@ What marsemu runs for each device, and what it models around the real firmware.
 
 | Device | Command | Real firmware | Modelled |
 |---|---|---|---|
-| Venus E 3.0 | `venus3 CONTROL BMS` | control, BMS | inverter board, pack |
+| Venus E 3.0 | `venus3 CONTROL BMS [--micro MICRO]` | control, BMS; inverter board with its image | pack (and inverter without its image) |
 | Venus D | `venusd CONTROL BMS [--mppt MPPT] [--micro MICRO]` | control, BMS (one per pack); MPPT and inverter board with their images | packs (and inverter and MPPT without their images) |
 | Venus A | `venusa CONTROL BMS` | control, BMS (one per pack) | inverter with MPPT, packs |
 | Venus C/E | `venusce CONTROL BMS` | control, BMS | power stage at the control's pins |
-| Venus E Mini | `venusmini CONTROL` | control (with the battery management) | inverter, DC/DC, two-cell pack |
+| Venus E Mini | `venusmini CONTROL [--micro MICRO --dcdc DCDC]` | control (with the battery management); inverter and DC/DC boards with their images | two-cell pack (and inverter and DC/DC without their images) |
 | Jupiter C/E, C Plus | `jupiter CONTROL [BMS] [--mppt MPPT]` | control; C Plus: control, BMS, MPPT with their images | inverter (and BMS, MPPT without their images) |
 | B2500 v2 (HMA, HMJ) | `b2500 FIRMWARE` | the one MCU | front end, PV, outputs, microinverter |
 | B2500 v1 (HMB) | `b2500 FIRMWARE` | the one MCU | front end, PV, switched outputs |
@@ -50,7 +50,8 @@ flowchart LR
 * **BMS** (v106–v115) in its own process, measuring the pack through a model of
   its KA495XX front end; it computes SOC, limits, protections and MOSFET states
   and answers the control's polls.
-* **Inverter board** (Micro v119, STM32G474): a Python model whose CAN
+* **Inverter board** (Micro v119, STM32G474): its firmware with
+  `--micro` (see [Inverter board](#inverter-board-venus-d-venus-e-30)), or a Python model whose CAN
   behaviour was taken from Micro v119 running in this emulator; the power stage
   is modelled (setpoint clamp like `Ctrl_SetPowerReferenceClamped`,
   grid-connect delay, slew rate, losses, reported-power filter).
@@ -69,7 +70,7 @@ The firmware probes its phase, settles on it and regulates the grid to about
 
 Control 147–151, BMS 117/118, the inverter board — its own firmware on a
 model of the board with `--micro` (see
-[Inverter board](#inverter-board-venus-d)), or the model with Micro 116's
+[Inverter board](#inverter-board-venus-d-venus-e-30)), or the model with Micro 116's
 protocol — and the **PV/MPPT controller**, a fourth MCU on the CAN bus: its own
 firmware with `--mppt` (see [MPPT board](#mppt-board-venus-d-jupiter-c-plus)),
 or a model.
@@ -92,7 +93,7 @@ marsemu venusd CONTROL.bin BMS.bin --micro VNSD-0/Micro/116/*.bin               
 
 ## Venus A
 
-Control 148–151, BMS 109–115, and a model of the inverter board (Micro 1211, an
+Control 147–151, BMS 109–115, and a model of the inverter board (Micro 1211, an
 NS800RT that is not emulated) with its four PV inputs. The BMS has an
 **SH36735** front end (13 cells) and a bit-banged I2C EEPROM holding the
 pack's master marker; the inverter has 1450 W limits.
@@ -162,7 +163,7 @@ voltages at start, then coulomb counting), capacity, protections. The battery
 is two LFP cells of 314 Ah in series (6.4 V, 2009 Wh: the firmware's rated
 capacity); the DC/DC boosts it to the inverter.
 
-* **Control** (`venus-mini` profile, Control 309): the real firmware. It
+* **Control** (`venus-mini` profile, Control 301 and 309): the real firmware. It
   switches the FC41D's power with PA1 (off for 5 s at every boot, and to
   recover the module), so after a restart (`cd=61,rst=1`) the module boots
   again and the firmware sets up Wi-Fi and MQTT from scratch. Its settings
@@ -177,8 +178,7 @@ capacity); the DC/DC boosts it to the inverter.
   the charge power up to 1250 W (800 W with its second value). For the phase
   detection, UPS mode, schedules and the forced charge below 5 % SOC (1000 W
   from the grid), the control commands a fixed charge or discharge power
-  instead (`0x72`). Micro 270 itself boots in the emulator (`aux-g4`), at
-  about 1/40 of real time.
+  instead (`0x72`).
 * **DC/DC board**: a Python model of what the control reads (cell voltages,
   pack current from a coarse and a fine sensor, cell and board
   temperatures) and of what it commands (`0x90`): the converter on or off,
@@ -186,7 +186,7 @@ capacity); the DC/DC boosts it to the inverter.
   the default 90 %) or charge, and the charge and discharge power limits. At
   the end of a charge the control lowers the charge limit from 1500 W in
   30 W steps while a cell is above 3.45 V, down to 300 W, then switches the
-  converter off. Its firmware is not in the archives.
+  converter off.
 * **Pack**: the control's SOC tables end at a full cell's resting 3.38 V, so
   the model's cells add the steep rise of an LFP cell at the end of charge
   while charging; it is what takes them past the control's 3.45 V.
@@ -195,7 +195,20 @@ The whole device runs at about 1.2× real time.
 
 ```bash
 marsemu venusmini VNSEMINI-0/Control/309/*.bin --load 600 --soc 60
+marsemu venusmini VNSEMINI-0/Control/309/*.bin --micro VNSEMINI-0/Micro/276/*.bin \
+    --dcdc VNSEMINI-0/DCDC/269/*.bin --load 600 --soc 60          # the inverter's and DC/DC's firmware too
 ```
+
+With `--micro` (270, 276) and `--dcdc` (269) both power boards run their own
+firmware on a model of their hardware: grid, relays, bridge, DC bus, resonant
+converter, sensors, the lines and the UART between them. They go together, as
+they share the DC bus. The DC/DC starts the bus from the battery; the
+inverter tests its relays and is on the grid after about 25 s. This runs at
+0.1 to 0.2× real time. `v.power.set_grid(present=False, load_w=200)` is a power
+cut with 200 W on the backup socket. Where the board models come from and what
+is estimated: [`venusmini-boards.md`](venusmini-boards.md).
+
+With the protocol models:
 
 ```text
 [    90.0] ac   596.0 W  ref   596.0 W  grid     4.0 W  soc  59.5% (bms 59.8%)  6.54 V   -95.4 A  limits [800, -1250]  polls 30
@@ -254,10 +267,10 @@ per-unit calibration.
 The BMS model's limits (50 A, half above 95 % SOC, off when full or at 2.8 V)
 are simple rules, not firmware.
 
-## Inverter board (Venus D)
+## Inverter board (Venus D, Venus E 3.0)
 
-The inverter board ("micro", STM32G474, profile `aux-g4`) runs Micro 115/116
-and builds of it on `marsemu.plant.micro.MicroPlant`: the grid and the backup
+The inverter board ("micro", STM32G474, profile `aux-g4`) runs the Venus D's
+Micro 115/116 and builds of it, and the Venus E 3.0's Micro 116–119 and 1210, on `marsemu.plant.micro.MicroPlant`: the grid and the backup
 port behind their relays, the full bridge and its filter driven by the HRTIM
 compares, the DC bus, the LLC to the battery, the board's sensors on the
 firmware's own ADC channels and scaling, the protection latch, the
@@ -272,6 +285,9 @@ from marsemu.plant.venusd import VenusD
 v = VenusD(CONTROL, BMS, micro="VNSD-0/Micro/116/....bin")
 v.micro.set_grid(present=False, eps_load_w=300)    # a power cut with 300 W on the backup port
 ```
+
+The Venus E 3.0's board (`VenusE3(CONTROL, BMS, micro=…)`) is the same design
+with other sensor scales (`IO_E3`), taken from its firmware; the image decides.
 
 Where each part of the board model comes from (the firmware's register set-up,
 the code that reads each signal, or its closed-loop behaviour) and what is
@@ -475,12 +491,12 @@ started the way the bootloader would; full images run the bootloader first.
 | `venus` | Venus C/E (HMG) control | STM32G474 | LPUART1 | reaches MQTT (~40 s for V153+, ~80–95 s before); whole device V154 |
 | `venus3` | Venus E 3.0 / A / D control | N32G457 | UART6 | reaches MQTT; whole device |
 | `jupiter` | Jupiter C/E (HMM/HMN), C Plus (JPLS-8H) | N32G45x | USART1 | reaches MQTT; whole device |
-| `venus-mini` | Venus E Mini (VNSEMINI) control, 309 | N32G45x | USART2 | reaches MQTT; whole device |
+| `venus-mini` | Venus E Mini (VNSEMINI) control, 301 and 309 | N32G45x | USART2 | reaches MQTT; whole device |
 | `ct00x` | CT002/CT003 (HME) | STM32F0-class | USART1 | reaches MQTT (the module claims the factory certificates) |
 | `hmi` | Saturn M microinverter (HMI-1/2/5/6/9/350/500), 132 | TMS320F28035 (C28x + CLA) | SCI-A | reaches MQTT (~22 s); whole device |
 | `aux` | BMS and other MCUs without an FC41D (N32) | – | – | boot; the Venus BMSes run fully with their front-end models |
 | `mppt` | MPPT board of the Venus D (102.5, 104) and Jupiter C Plus (213, 217) | TMS320F28035 (C28x + CLA) | – (eCAN-A) | whole board: tracks the strings, answers the control (about 0.9× real time) |
-| `aux-g4` | STM32G474 inverter boards (Venus D/E 3.0/E Mini "micro") | – | – | boot; the Venus D/E 3.0 ones answer the control's CAN commands; the Venus D's (115/116) runs its whole board on `MicroPlant` (about 0.25× real time); Micro 270 (Mini) runs at about 1/40 of real time |
+| `aux-g4` | STM32G474 inverter boards (Venus D/E 3.0/E Mini "micro") | – | – | boot; the Venus D/E 3.0 ones answer the control's CAN commands; and run their whole board on `MicroPlant` (about 0.25× real time), the Mini's (270/276) and its DC/DC's (DCDC 269) on `miniboards` (0.1–0.2×) |
 
 Per-image results are in [`STATUS.md`](STATUS.md), generated by
 `tools/survey.py`.
@@ -496,10 +512,12 @@ Per-image results are in [`STATUS.md`](STATUS.md), generated by
 | Venus D MPPT, Venus A inverter + MPPT, Jupiter inverter/MPPT/BMS (models, without the firmware) | the control firmware's parsers and senders | medium–high |
 | MPPT board ADC mapping and scales, CAN set-up | the firmware's console (`adcshow`, `canshow`) with each channel fed its own value | high |
 | MPPT boost stages (averaged, input-capacitor lag, efficiency) | estimates; the firmware's own tracker and loops close the loop | **calibrate against a real device** |
-| Venus D inverter board: ADC channels and scaling, PWM, relays, CAN routing | the firmware's register set-up (traced), its conversion code, its closed-loop behaviour ([`venusd-micro.md`](venusd-micro.md)) | high |
-| Venus D inverter board: filter, bus, LLC tank, losses | estimates; the firmware's own loops close the loop | **calibrate against a real device** |
+| Venus D and E 3.0 inverter board: ADC channels and scaling, PWM, relays, CAN routing | the firmware's register set-up (traced), its conversion code, its closed-loop behaviour ([`venusd-micro.md`](venusd-micro.md)) | high |
+| Venus D and E 3.0 inverter board: filter, bus, LLC tank, losses | estimates; the firmware's own loops close the loop | **calibrate against a real device** |
 | Venus E Mini inverter: protocol, regulator, modes, limits | the control's request builders and reply handlers; the regulator and the limits from the Micro 270 image | high (protocol, regulator, limits); the fault bits in `e1`..`e6` are not mapped |
-| Venus E Mini DC/DC (no firmware) | the control's reply handler and battery management, including what it commands (on/off, charge and discharge permission and limits; units checked by their use) | medium–high |
+| Venus E Mini DC/DC (model, without the firmware) | the control's reply handler and battery management, including what it commands (on/off, charge and discharge permission and limits; units checked by their use) | medium–high |
+| Venus E Mini inverter and DC/DC boards: ADC channels and scaling, PWM, relays, lines between the boards | the firmware's register set-up, its readings for swept inputs, its closed-loop behaviour ([`venusmini-boards.md`](venusmini-boards.md)) | high |
+| Venus E Mini inverter and DC/DC boards: converter ratio, resistances, filter, bus | estimates | **calibrate against a real device** |
 | Venus C/E power stage | the control firmware's ADC scaling and PWM mapping; component values estimated | medium |
 | B2500 ADC/PWM/DAC/GPIO mapping, settings record, SOC | disassembly, checked against the firmware's `cd=1` reports | high |
 | HMI ADC/ePWM/eCAP/GPIO mapping, grid scaling, grid-connect sequence, boot ROM IQmath tables | disassembly and the C2000 manuals, checked against the firmware's `cd=1` reports (230.0 V, 50.00 Hz) | high |

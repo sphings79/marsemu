@@ -207,6 +207,7 @@ class VenusD(VenusBoard):
     BMS_AMPS_PER_COUNT = D_BMS_AMPS_PER_COUNT
     CAPACITY_AH = 50.0
     MAX_PACKS = 9
+    MICRO_FIRMWARE = True
     #: full cells rest at ~3.45 V and reach 3.6 V only while charging, which is what the BMS
     #: tapers on and what decides whether a charger at its 57.6 V limit can still deliver
     PACK_KW = {"ocv_curve": lambda soc: _interp(LFP_OCV_RESTING, soc), "charge_knee_v": LFP_CHARGE_KNEE_V}
@@ -215,18 +216,10 @@ class VenusD(VenusBoard):
     CODING_KEY_PRESS = (2.0, 7.0)
 
     def __init__(self, control, bms, *, pv: Sequence[float] = (0, 0, 0, 0), mppt=None,
-                 mppt_kwargs: Optional[dict] = None, micro=None, micro_kwargs: Optional[dict] = None,
-                 coded_stack: bool = False, ch395: bool = False, **kw):
-        """``mppt``: the MPPT board's firmware image, run instead of the model.
-
-        ``micro``: the inverter board's firmware image (a path or bytes), run on
-        :class:`~marsemu.plant.micro.MicroPlant` instead of the
-        :class:`~marsemu.plant.venus3.VenusMicro` model; a
-        :class:`~marsemu.plant.venus3.MicroSpec` picks the model's variant as
-        before.  ``micro_kwargs``: ``spec`` (a
-        :class:`~marsemu.plant.micro.MicroBoardSpec`), ``kwargs`` (for its
-        :class:`~marsemu.emulator.Emulator`), ``eeprom_path``,
-        ``llc_irq_divider``.
+                 mppt_kwargs: Optional[dict] = None, coded_stack: bool = False, ch395: bool = False,
+                 **kw):
+        """``mppt``: the MPPT board's firmware image, run instead of the model.  ``micro``
+        and ``micro_kwargs``: see :class:`~marsemu.plant.venus3.VenusBoard`.
 
         ``coded_stack``: every pack's EEPROM carries 1 at
         :data:`D_BMS_SLAVE_FLAG` and the first pack's BMS key is held for
@@ -238,13 +231,6 @@ class VenusD(VenusBoard):
         is then reachable on ``127.0.0.1``, port ``self.ch395.host_port``.
         """
         self.coded_stack = coded_stack
-        if micro is not None and not isinstance(micro, MicroSpec):
-            self._micro_image = micro
-            self._micro_kwargs = dict(micro_kwargs or {})
-        else:
-            self._micro_image = None
-            if micro is not None:
-                kw["micro"] = micro
         super().__init__(control, bms, **kw)
         self.ch395 = None
         if ch395:
@@ -261,13 +247,6 @@ class VenusD(VenusBoard):
         if coded_stack:
             delay, secs = self.CODING_KEY_PRESS
             self.press_bms_key(secs, delay=delay)
-
-    def make_micro(self, stage, spec):
-        if self._micro_image is None:
-            return super().make_micro(stage, spec)
-        from .micro import firmware_micro
-        return firmware_micro(self.sim, self.bus, self._micro_image, self.pack, parallel=self.parallel,
-                              **self._micro_kwargs)
 
     def make_bms_front(self, emu, pack, index: int = 0):
         return DBmsFrontEnd(emu, pack, self.BMS_AMPS_PER_COUNT, master=index == 0 and not self.coded_stack)

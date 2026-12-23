@@ -158,6 +158,41 @@ TWO_PI = 2 * math.pi
 SQRT2 = math.sqrt(2)
 
 
+@dataclass(frozen=True)
+class MicroIo:
+    """What differs between the boards of one design: sensor scalings, where
+    the battery is measured, the NTC tables' addresses.  Defaults: Venus D."""
+
+    name: str = "VNSD-0"
+    grid_a_per_count: float = I_GRID_PER_COUNT
+    eps_a_per_count: float = I_EPS_PER_COUNT
+    vbus_per_count: float = VBUS_PER_COUNT
+    #: battery current on ADC4 IN11, against that ADC's reference
+    bat_a_per_count: float = IBAT_PER_COUNT
+    #: battery voltage on ADC5 IN12, a differential channel around 2048
+    bat_v_per_count: float = VREF_ADC / VBAT_DIV / REF
+    #: ADC5 IN9, differential: battery current with this scale, or None where it
+    #: measures the battery voltage again
+    bat_a2_per_count: Optional[float] = None
+    ntc_table1: int = NTC_TABLE1
+    ntc_table2: int = NTC_TABLE2
+    #: ADC2 input of the battery side's NTC (table 2), None: not fitted
+    ntc_bat_in: Optional[int] = CH_NTC_BAT[1]
+
+
+IO_D = MicroIo()
+#: Venus E 3.0 (VNSE3-0 Micro 116, 117, 119, 1210): the same design at 30 kHz
+IO_E3 = MicroIo("VNSE3-0", grid_a_per_count=0.018310547, eps_a_per_count=-0.017, vbus_per_count=0.1527099,
+                bat_a_per_count=0.11909299 / 2, bat_v_per_count=0.05553481, bat_a2_per_count=0.11909299,
+                ntc_table1=0x20000090, ntc_table2=0x20000178, ntc_bat_in=None)
+
+
+def board_io(image: bytes) -> MicroIo:
+    """The board an inverter image is for: only the Venus D's converts the
+    battery voltage with a divider of its own (a float constant)."""
+    return IO_D if struct.pack("<f", VBAT_DIV) in image else IO_E3
+
+
 def _clip(x: float) -> int:
     return 0 if x < 0 else 4095 if x > 4095 else int(x)
 
@@ -273,9 +308,10 @@ class MicroPlant:
     device to apply (:meth:`take_battery`)."""
 
     def __init__(self, emu, pack, spec: Optional[MicroBoardSpec] = None, llc_irq_divider: int = 30,
-                 eeprom_path: Optional[str] = None):
+                 eeprom_path: Optional[str] = None, io: MicroIo = IO_D):
         from ..periph.n32g45x import I2cEeprom
         self.emu = emu
+        self.io = io
         self.m = m = emu.machine
         self.pack = pack
         self.spec = spec or MicroBoardSpec()
@@ -315,14 +351,13 @@ class MicroPlant:
         for name, ch in (CH_REF1, CH_REF3, CH_REF4, CH_IAC_REF, CH_VAC_REF):
             self._v[name][ch] = REF
         self._v["ADC5"][CH_BAT_V[1]] = self._diff(self._vbat)
-        self._v["ADC5"][CH_BAT_V2[1]] = self._diff(self._vbat)
+        self._v["ADC5"][CH_BAT_V2[1]] = REF if io.bat_a2_per_count else self._diff(self._vbat)
         self.hrtim.adc_listeners.insert(0, self._on_trigger)
         self.hrtim.active = True
 
     # -- helpers
-    @staticmethod
-    def _diff(v: float) -> int:
-        return _clip(REF * (1.0 + v * VBAT_DIV / VREF_ADC))
+    def _diff(self, v: float) -> int:
+        return _clip(REF + v / self.io.bat_v_per_count)
 
     def _pin(self, pp) -> int:
         return self.gpio[pp[0]].pin_out(pp[1])
@@ -348,7 +383,7 @@ class MicroPlant:
     def _ntc_tables(self):
         m = self.m
         out = []
-        for base in (NTC_TABLE1, NTC_TABLE2):
+        for base in (self.io.ntc_table1, self.io.ntc_table2):
             raw = bytes(m.read(base, 2 * NTC_TABLE_LEN))
             out.append(struct.unpack("<%dh" % NTC_TABLE_LEN, raw))
         return out
@@ -381,7 +416,8 @@ class MicroPlant:
             return
         c = self.spec.temp_c
         a2 = self._v["ADC2"]
-        a2[CH_NTC_BAT[1]] = self.ntc_raw(t2, c)
+        if self.io.ntc_bat_in is not None:
+            a2[self.io.ntc_bat_in] = self.ntc_raw(t2, c)
         a2[CH_NTC_INV[1]] = self.ntc_raw(t1, c)
         a2[CH_NTC_DCDC[1]] = self.ntc_raw(t1, c)
         self._ntc_raw = True
@@ -474,14 +510,15 @@ class MicroPlant:
         a = self._v
         a["ADC1"][CH_GRID_V[1]] = _clip(REF + v_grid / V_AC_PER_COUNT)
         a["ADC1"][CH_OUT_V[1]] = _clip(REF + v_node / V_AC_PER_COUNT)
-        a["ADC3"][CH_GRID_I[1]] = _clip(REF + i / I_GRID_PER_COUNT)
-        a["ADC3"][CH_EPS_I[1]] = _clip(REF + self.i_eps / I_EPS_PER_COUNT)
-        a["ADC4"][CH_VBUS[1]] = _clip(vbus / VBUS_PER_COUNT)
+        a["ADC3"][CH_GRID_I[1]] = _clip(REF + i / self.io.grid_a_per_count)
+        a["ADC3"][CH_EPS_I[1]] = _clip(REF + self.i_eps / self.io.eps_a_per_count)
+        a["ADC4"][CH_VBUS[1]] = _clip(vbus / self.io.vbus_per_count)
         a["ADC4"][CH_EPS_V[1]] = _clip(REF + (v_node if eps else 0.0) / V_AC_PER_COUNT)
-        a["ADC4"][CH_BAT_I[1]] = _clip(REF + ibat / IBAT_PER_COUNT)
+        a["ADC4"][CH_BAT_I[1]] = _clip(REF + ibat / self.io.bat_a_per_count)
         d = self._diff(vbat)
         a["ADC5"][CH_BAT_V[1]] = d
-        a["ADC5"][CH_BAT_V2[1]] = d
+        a2 = self.io.bat_a2_per_count
+        a["ADC5"][CH_BAT_V2[1]] = _clip(REF + ibat / a2) if a2 else d
 
     def take_battery(self):
         """(seconds, mean current into the battery, A) since the last call."""
@@ -530,7 +567,8 @@ class _PackTerminals:
 def _build_micro(image, kwargs, v_bat, spec, llc_irq_divider, eeprom_path):
     from ..emulator import Emulator
     emu = Emulator(image, **kwargs)
-    plant = MicroPlant(emu, _PackTerminals(v_bat), spec, llc_irq_divider=llc_irq_divider, eeprom_path=eeprom_path)
+    plant = MicroPlant(emu, _PackTerminals(v_bat), spec, llc_irq_divider=llc_irq_divider, eeprom_path=eeprom_path,
+                       io=board_io(image))
     return emu, _MicroSync(plant)
 
 
@@ -724,7 +762,8 @@ class LocalMicro(EmulatorCanNode, _MicroView):
         from ..emulator import Emulator
         self._init_view(pack, spec)
         self.emu = Emulator(image, **kwargs)
-        self.plant = MicroPlant(self.emu, pack, spec, llc_irq_divider=llc_irq_divider, eeprom_path=eeprom_path)
+        self.plant = MicroPlant(self.emu, pack, spec, llc_irq_divider=llc_irq_divider, eeprom_path=eeprom_path,
+                                io=board_io(image))
         EmulatorCanNode.__init__(self, self.emu, "FDCAN1", "micro")
 
     #: shortest gap between two frames on the bus (an extended frame with 8 bytes at 500 kbit/s)
@@ -750,4 +789,4 @@ class LocalMicro(EmulatorCanNode, _MicroView):
         _MicroView.step(self, now, dt)
 
 
-__all__ = ["MicroBoardSpec", "MicroPlant", "Llc", "firmware_micro", "ProcessMicro", "LocalMicro"]
+__all__ = ["MicroBoardSpec", "MicroPlant", "MicroIo", "IO_D", "IO_E3", "board_io", "Llc", "firmware_micro", "ProcessMicro", "LocalMicro"]

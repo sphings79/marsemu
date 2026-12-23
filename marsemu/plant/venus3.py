@@ -542,15 +542,33 @@ class VenusBoard:
     CELLS = 16
     #: packs the BMS firmware manages in one stack
     MAX_PACKS = 1
+    #: whether :mod:`~marsemu.plant.micro` models this device's inverter board
+    MICRO_FIRMWARE = False
     #: extra :class:`~.battery.LfpPack` arguments for the pack the device makes itself
     PACK_KW: dict = {}
 
     def __init__(self, control, bms, *, pack: Optional[LfpPack] = None, stage: Optional[PowerStage] = None,
                  control_kwargs: Optional[dict] = None, bms_kwargs: Optional[dict] = None,
-                 slice_s: float = 0.005, realtime: bool = False, micro: Optional[MicroSpec] = None,
-                 parallel: bool = True, packs: Optional[Sequence[LfpPack]] = None):
+                 slice_s: float = 0.005, realtime: bool = False, micro=None,
+                 parallel: bool = True, packs: Optional[Sequence[LfpPack]] = None,
+                 micro_kwargs: Optional[dict] = None):
         """``packs``: several battery packs, each with its own BMS (the same
-        image, its own MCU UID) on the shared CAN bus; ``pack`` is the first."""
+        image, its own MCU UID) on the shared CAN bus; ``pack`` is the first.
+
+        ``micro``: the inverter board's firmware image (a path or bytes; the
+        boards with :attr:`MICRO_FIRMWARE`), run on
+        :class:`~marsemu.plant.micro.MicroPlant` instead of the
+        :class:`VenusMicro` model, or a :class:`MicroSpec`, which picks the
+        model's variant.  ``micro_kwargs`` (with an image): ``spec`` (a
+        :class:`~marsemu.plant.micro.MicroBoardSpec`), ``kwargs`` (for its
+        :class:`~marsemu.emulator.Emulator`), ``eeprom_path``,
+        ``llc_irq_divider``."""
+        self._micro_image = None
+        self._micro_kwargs = dict(micro_kwargs or {})
+        if micro is not None and not isinstance(micro, MicroSpec):
+            if not self.MICRO_FIRMWARE:
+                raise ValueError(f"{type(self).__name__}: its inverter board is not modelled, only its protocol")
+            self._micro_image, micro = micro, None
         micro = micro or self.MICRO
         import hashlib
         from ..emulator import Emulator
@@ -613,7 +631,11 @@ class VenusBoard:
         self._acc = 0.0
 
     def make_micro(self, stage: Optional[PowerStage], spec: MicroSpec):
-        """The inverter board on the bus: by default :class:`VenusMicro`, the model."""
+        """The inverter board on the bus: its firmware, or :class:`VenusMicro`, the model."""
+        if self._micro_image is not None:
+            from .micro import firmware_micro
+            return firmware_micro(self.sim, self.bus, self._micro_image, self.pack, parallel=self.parallel,
+                                  **self._micro_kwargs)
         return self.bus.attach(VenusMicro(self.sim, self.pack, stage, spec=spec))
 
     #: whether every pack's charge MOSFET was open at the last step (see battery_voltage)
@@ -775,8 +797,11 @@ class VenusBoard:
 
 
 class VenusE3(VenusBoard):
-    """Venus E 3.0: Control 144-151, BMS 106-115 (one 5.12 kWh pack), Micro 119."""
+    """Venus E 3.0: Control 144-151, BMS 106-115 (one 5.12 kWh pack), Micro 119:
+    its firmware (116-119 and 1210, ``micro``) on a model of its board, or a
+    model."""
 
     MICRO = MICRO_E3_119
+    MICRO_FIRMWARE = True
     BMS_AMPS_PER_COUNT = AMPS_PER_COUNT
     CAPACITY_AH = 100.0

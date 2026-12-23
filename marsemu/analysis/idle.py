@@ -116,6 +116,36 @@ def _plain_loop(image, base, entry, md) -> Optional[int]:
     return None
 
 
+def find_super_loop(image: bytes, base: int, min_calls: int = 8) -> Optional[int]:
+    """Head of a bare-metal application's main loop: a backward branch over
+    nothing but calls (and tests of what they return), at least ``min_calls``
+    of them.  Everything such a loop does follows from an interrupt (flags,
+    ticks, received bytes), so an iteration no interrupt preceded can be slept
+    through (:meth:`Machine.set_idle_loop`).  Not applied by itself: a main
+    loop that times something by counting its iterations would run slow."""
+    n = len(image) & ~1
+    half = struct.unpack(f"<{n // 2}H", image[:n])
+    for i, h in enumerate(half):
+        if h & 0xF800 != 0xE000 or not h & 0x400:          # b, backwards
+            continue
+        k = i + 2 + ((h & 0x7FF) - 0x800)
+        head = k
+        if k < 0 or i - k > 64:
+            continue
+        calls = 0
+        while k < i:
+            if half[k] & 0xF800 == 0xF000 and half[k + 1] & 0xD000 == 0xD000:       # bl
+                calls += 1
+                k += 2
+            elif half[k] & 0xF500 == 0xB100 or half[k] == 0xBF00:                   # cbz/cbnz, nop
+                k += 1
+            else:
+                break
+        if k == i and calls >= min_calls:
+            return base + 2 * head
+    return None
+
+
 def _harmless(ins) -> bool:
     return not ins.mnemonic.startswith(("svc", "bkpt", "cps", "msr", "udf", "pop", "bx"))
 

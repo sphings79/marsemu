@@ -20,7 +20,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import socket
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -322,6 +324,21 @@ def configure_self_consumption(device, ct_mac: str = DEFAULT_CT_MAC, say=None) -
     say = say or (lambda text: None)
     topics: List[str] = []
 
+    def send_mode(cmd: str, t: str, acknowledged: bool, tries: int = 4) -> None:
+        """Send the mode; the Venus answers with the same command, and Control
+        147 and 148 lose one that arrives right after they subscribed: send it again."""
+        got: List[bool] = []
+        if acknowledged:
+            e.on("mqtt_publish", lambda _t, p: bytes(p).startswith(cmd.encode()) and got.append(True))
+
+        def send(left: int) -> None:
+            if got:
+                return
+            e.mqtt_inject(t, cmd)
+            if acknowledged and left > 1:
+                device.sim.after(5.0, lambda: send(left - 1))
+        send(tries)
+
     def setup():
         t = topics[0]
         if isinstance(device, B2500) and device.plant.v1:
@@ -353,7 +370,7 @@ def configure_self_consumption(device, ct_mac: str = DEFAULT_CT_MAC, say=None) -
             e.mqtt_inject(t, f"cd={meter_cd},meter=3,mac={ct_mac}")
             device.sim.after(2.0, lambda: e.mqtt_inject(t, f"cd=2,md={mode}"))
             return
-        e.mqtt_inject(t, f"cd=2,md={mode}")
+        send_mode(f"cd=2,md={mode}", t, not isinstance(device, Jupiter))
         device.sim.after(2.0, lambda: e.mqtt_inject(t, f"cd={meter_cd},meter=3,mac={ct_mac}"))
 
     def subscribed(t):
@@ -392,10 +409,16 @@ def _add(sub, cmd: str, model: str) -> None:
         v.add_argument("--mppt", metavar="FIRMWARE",
                        help="MPPT board firmware image (Venus D: VNSD-0 MPPT 104; Jupiter C Plus: JPLS-8H 213/217), "
                             "run instead of the MPPT model")
-    if cmd == "venusd":
+    if cmd in ("venus3", "venusd"):
+        images = "VNSD-0 Micro 115/116" if cmd == "venusd" else "VNSE3-0 Micro 116-119, 1210"
         v.add_argument("--micro", metavar="FIRMWARE",
-                       help="inverter board firmware image (VNSD-0 Micro 115/116), run on a model of its board "
+                       help=f"inverter board firmware image ({images}), run on a model of its board "
                             "instead of the inverter model (about 0.25x real time)")
+    if cmd == "venusmini":
+        v.add_argument("--micro", metavar="FIRMWARE",
+                       help="inverter board firmware image (VNSEMINI-0 Micro 270/276), run on a model of its board "
+                            "together with --dcdc instead of the inverter and DC/DC models (about 0.15x real time)")
+        v.add_argument("--dcdc", metavar="FIRMWARE", help="DC/DC board firmware image (VNSEMINI-0 DCDC 269), with --micro")
     if cmd in ("venusd", "venusa"):
         v.add_argument("--packs", type=int, default=1, metavar="N",
                        help="battery packs in the stack, each with its own BMS (same SOC as --soc)")
@@ -447,7 +470,7 @@ def _add(sub, cmd: str, model: str) -> None:
                    help="with --sockets real: host port = device port + N")
     v.add_argument("--status-every", type=float, default=5.0, help="print a status line every N virtual seconds")
     v.add_argument("--json-log", metavar="FILE", help="write status lines as JSON")
-    v.add_argument("--serial", action="store_true", help="run BMS and control in one process (slower)")
+    v.add_argument("--serial", action="store_true", help="run all boards in one process (slower)")
     v.add_argument("-v", "--verbose", action="count", default=0)
 
 
@@ -488,10 +511,21 @@ def cmd_venus3(args) -> int:
                                    for _ in range(args.packs - 1)]
     if getattr(args, "mppt", None):
         extra["mppt"] = args.mppt
-    if getattr(args, "micro", None):
+    if args.cmd == "venusmini":
+        if bool(args.micro) != bool(args.dcdc):
+            print("--micro and --dcdc go together: the two boards share the DC bus", file=sys.stderr)
+            return 2
+        if args.micro:
+            board = {"parallel": not args.serial}
+            if args.state_dir:
+                board["eeprom_path"] = os.path.join(args.state_dir, "micro_eeprom.bin")
+            extra.update(micro=args.micro, dcdc=args.dcdc, board_kwargs=board)
+    elif getattr(args, "micro", None):
         from .micro import MicroBoardSpec
         extra["micro"] = args.micro
         extra["micro_kwargs"] = {"spec": MicroBoardSpec(temp_c=args.temp)}
+        if args.state_dir:
+            extra["micro_kwargs"]["eeprom_path"] = os.path.join(args.state_dir, "micro_eeprom.bin")
     if args.cmd == "b2500":
         extra["inverter_w"] = [float(x) for x in args.inverter_w.split(",")]
         extra["extension_packs"] = args.extension_packs

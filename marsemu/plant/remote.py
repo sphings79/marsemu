@@ -137,3 +137,127 @@ class RemoteMcu(Node):
             except (EOFError, OSError):
                 pass
             self.proc.join(2)
+
+
+class McuHost:
+    """An emulator with its board model, advanced slice by slice, whose UARTs
+    are its links to the outside: bytes in and out with their times.  Runs in
+    this process or behind a pipe (:class:`RemoteUartMcu`)."""
+
+    def __init__(self, build: Callable, args: tuple, uarts):
+        self.emu, self.sync = build(*args)
+        self.uarts = {n: self.emu.machine.bus.get(n) for n in uarts}
+        self.out: List[tuple] = []
+        for name, u in self.uarts.items():
+            self.emu.taps.pop(name, None)
+            u.device = None
+            u.tx_listeners.append(lambda data, name=name: self.out.append((name, self.emu.time, bytes(data))))
+
+    def run(self, target: float, received, state):
+        """Advance to ``target`` with ``received`` bytes (uart, time, data)."""
+        if state is not None:
+            self.sync.apply(state)
+        m = self.emu.machine
+        for name, t, data in received:
+            when = int(t * m.clock.hz)
+            u = self.uarts[name]
+            if when <= m.clock.cycles:
+                u.inject(data)
+            else:
+                m.clock.at(when, lambda u=u, d=data: u.inject(d), "uart-rx")
+        cyc = int(round(target * m.clock.hz)) - m.clock.cycles
+        if cyc > 0:
+            m.run(cycles=cyc)
+        out, self.out = self.out, []
+        return out, self.sync.report()
+
+
+def _uart_child(conn, parent_end, build, args, uarts) -> None:
+    parent_end.close()                                  # see _child
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        host = McuHost(build, args, uarts)
+        conn.send(("ready", None))
+        while True:
+            try:
+                msg = conn.recv()
+            except EOFError:
+                return
+            if msg[0] == "stop":
+                host.emu.save_state()
+                conn.send(("stopped", None))
+                return
+            conn.send(("done", host.run(*msg[1:])))
+    except Exception:  # pragma: no cover - reported to the parent
+        conn.send(("error", traceback.format_exc()))
+
+
+class RemoteUartMcu:
+    """An MCU linked over UARTs, for :meth:`~marsemu.plant.cosim.CoSim.add_remote`.
+
+    ``links`` maps each UART to where its bytes go: ``fn(time, data)``, called
+    at the end of the slice they were sent in; :meth:`receive` queues bytes for
+    the next slice.  ``build(*args)`` returns ``(emulator, sync)`` as for
+    :class:`RemoteMcu`.  With ``parallel=False`` the MCU runs in this process."""
+
+    def __init__(self, name: str, build: Callable, args: tuple, links: dict,
+                 state: Optional[Callable[[], Any]] = None, parallel: bool = True):
+        self.name, self.links, self.state = name, links, state
+        self.report: Any = None
+        self._pending: List[tuple] = []
+        self._busy = False
+        self.host = self.proc = None
+        if not parallel:
+            self.host = McuHost(build, args, tuple(links))
+            return
+        ctx = mp.get_context("fork")
+        self.conn, child = ctx.Pipe()
+        self.proc = ctx.Process(target=_uart_child, args=(child, self.conn, build, args, tuple(links)), daemon=True)
+        self.proc.start()
+        child.close()
+        self._answer("ready")
+
+    def _answer(self, what: str):
+        try:
+            msg = self.conn.recv()
+        except EOFError:
+            raise RuntimeError(f"{self.name} exited (exit code {self.proc.exitcode})") from None
+        finally:
+            self._busy = False
+        if msg[0] != what:
+            raise RuntimeError(f"{self.name} crashed:\n{msg[1]}")
+        return msg[1]
+
+    def receive(self, uart: str, t: float, data: bytes) -> None:
+        self._pending.append((uart, t, data))
+
+    def start(self, target: float) -> None:
+        job = (target, self._pending, self.state() if self.state else None)
+        self._pending = []
+        if self.host is not None:
+            self._job = job
+            return
+        try:
+            self.conn.send(("run", *job))
+        except (BrokenPipeError, ConnectionResetError):
+            raise RuntimeError(f"{self.name} exited (exit code {self.proc.exitcode})") from None
+        self._busy = True
+
+    def finish(self) -> None:
+        sent, self.report = self.host.run(*self._job) if self.host is not None else self._answer("done")
+        for uart, t, data in sent:
+            self.links[uart](t, data)
+
+    def close(self) -> None:
+        if self.host is not None:
+            self.host.emu.save_state()
+            return
+        if self.proc.is_alive():
+            try:
+                if self._busy:
+                    self._answer("done")
+                self.conn.send(("stop",))
+                self.conn.recv()
+            except (EOFError, OSError, RuntimeError):
+                pass
+            self.proc.join(2)

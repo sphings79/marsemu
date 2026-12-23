@@ -110,7 +110,7 @@ MPPT_ADDR_A = 0x21
 
 
 class VenusA(VenusBoard):
-    """Venus A: Control 148-151, BMS 109-115 (13 cells, 2.08 kWh), Micro 1211 (modelled, with MPPT)."""
+    """Venus A: Control 147-151, BMS 109-115 (13 cells, 2.08 kWh), Micro 1211 (modelled, with MPPT)."""
 
     MICRO = MICRO_A_1211
     CAPACITY_AH = 50.0

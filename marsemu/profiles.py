@@ -383,8 +383,10 @@ register(Profile(
 
 #: header of the Venus E Mini's OTA images: 32 ASCII bytes
 #: ``<device type>_<board>_V<version, hex>_<payload size>_<checksum>_FF``
-#: (e.g. ``VNSEMINI-0_PMU_V135_186556_42_FF``) in front of the application
-OTA_HEADER = re.compile(rb"([A-Z0-9]+-\d)_([A-Z]+)_V([0-9A-F]{3,4})_(\d+)_([0-9A-F]{2})_([0-9A-F]{2})")
+#: (e.g. ``VNSEMINI-0_PMU_V135_186556_42_FF``) in front of the application,
+#: padded with ``F`` to 32 bytes when a field is shorter (Micro 276:
+#: ``VNSEMINI-0_INV_V114_99560_E7_FFF``)
+OTA_HEADER = re.compile(rb"([A-Z0-9]+-\d)_([A-Z]+)_V([0-9A-F]{3,4})_(\d+)_([0-9A-F]{2})_([0-9A-F]{2}F*)")
 OTA_HEADER_SIZE = 32
 
 

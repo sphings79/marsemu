@@ -176,6 +176,25 @@ the running firmware:
 | 0x24 / 0x26 | discharge / charge power limit, W |
 | 0x28 / 0x2C | energy counters |
 
+## The Venus E 3.0's board
+
+VNSE3-0 Micro 116, 117, 119 and 1210 set up the same peripherals, ADC sequences and
+timers (at 30 kHz instead of 28 kHz) and run on the same model.  What differs (`IO_E3`; from the
+code of 117, the constants are the same in 119 and 1210):
+
+| signal | Venus E 3.0 |
+|---|---|
+| bridge current | (raw − ref3) × 0.018310547 A |
+| backup current | (raw − ref3) × −0.017 A |
+| DC bus voltage | raw × 0.1527099 V |
+| battery current, ADC4 IN11 | (raw − ref4) × 0.05954650 A |
+| battery voltage, ADC5 IN12 | (raw − 2048) × 0.05553481 V |
+| ADC5 IN9 | the battery current again, (raw − 2048) × 0.11909299 A |
+| NTC tables | `0x20000090` and `0x20000178`; ADC2 has no battery-side NTC (IN1) |
+
+Its telemetry is 56 bytes long.  PD11 is configured as one more
+interrupt input (probably a fault line); nothing drives it here.
+
 ## Not from the firmware (estimates)
 
 * Filter inductance (1.2 mH), filter capacitor (4.7 µF), resistances, DC bus

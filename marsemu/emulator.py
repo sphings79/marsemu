@@ -321,11 +321,11 @@ class Emulator:
                     setattr(self.fc41d.cfg, k, st[k])
 
     def save_state(self) -> None:
+        for dev in self.persist:              # devices with a file of their own
+            dev.save()
         flash_path, mod_path = self._paths()
         if not flash_path:
             return
-        for dev in self.persist:
-            dev.save()
         open(flash_path, "wb").write(self.machine.flash_bytes())
         json.dump({"certs": {k: v.hex() for k, v in self.fc41d.certs.items()},
                    "ssid": self.fc41d.cfg.ssid, "password": self.fc41d.cfg.password},
