@@ -34,7 +34,12 @@ The BMS board (:class:`DBmsFrontEnd`) has the KA49503 front end and a 24C512
 EEPROM on bit-banged I2C (PB10/PB11).  Several packs form a stack (see
 :class:`~marsemu.plant.venus3.CodingLine`): a pack whose EEPROM byte 0x202 is
 not 1 claims the master role at boot; the others carry 1 there, announce
-themselves on CAN and are coded by the master.
+themselves on CAN and are coded by the master.  Such a master stays in the
+firmware's single-pack branch, so it never rotates the packs.  With
+``coded_stack=True`` every pack carries 1 (as after a BMS factory reset) and the
+first pack's BMS key is held 7 s at start: that pack then takes address 1 as a
+multi-pack master, codes the others and rotates them (charge in 10 % steps,
+discharge, full packs).
 """
 from __future__ import annotations
 
@@ -43,9 +48,10 @@ import struct
 from typing import List, Optional, Sequence
 
 from ..periph.i2c_gpio import GpioI2cBus
+from .battery import LFP_CHARGE_KNEE_V, LFP_OCV_RESTING, _interp
 from ..periph.n32g45x import I2cEeprom
 from .canbus import Frame, Node
-from .venus3 import AMPS_PER_COUNT, MICRO_D_116, BmsFrontEnd, VenusBoard
+from .venus3 import AMPS_PER_COUNT, MICRO_D_116, BmsFrontEnd, MicroSpec, VenusBoard
 
 log = logging.getLogger(__name__)
 
@@ -192,22 +198,53 @@ class DBmsFrontEnd(BmsFrontEnd):
 
 
 class VenusD(VenusBoard):
-    """Venus D: Control 147-151, BMS 117/118 (2.56 kWh pack), Micro 115/116 (modelled), and the
-    MPPT: its firmware (102.5/104, ``mppt``) on a model of its board, or a model."""
+    """Venus D: Control 147-151, BMS 117/118 (2.56 kWh pack), the inverter board:
+    its firmware (Micro 115/116 and builds of it, ``micro``) on a model of its
+    board, or a model, and the MPPT: its firmware (102.5/104, ``mppt``) on a
+    model of its board, or a model."""
 
     MICRO = MICRO_D_116
     BMS_AMPS_PER_COUNT = D_BMS_AMPS_PER_COUNT
     CAPACITY_AH = 50.0
     MAX_PACKS = 9
+    #: full cells rest at ~3.45 V and reach 3.6 V only while charging, which is what the BMS
+    #: tapers on and what decides whether a charger at its 57.6 V limit can still deliver
+    PACK_KW = {"ocv_curve": lambda soc: _interp(LFP_OCV_RESTING, soc), "charge_knee_v": LFP_CHARGE_KNEE_V}
+
+    #: BMS key press that codes a stack (see :meth:`~.venus3.VenusBoard.press_bms_key`): after, for, s
+    CODING_KEY_PRESS = (2.0, 7.0)
 
     def __init__(self, control, bms, *, pv: Sequence[float] = (0, 0, 0, 0), mppt=None,
-                 mppt_kwargs: Optional[dict] = None, ch395: bool = False, **kw):
+                 mppt_kwargs: Optional[dict] = None, micro=None, micro_kwargs: Optional[dict] = None,
+                 coded_stack: bool = False, ch395: bool = False, **kw):
         """``mppt``: the MPPT board's firmware image, run instead of the model.
+
+        ``micro``: the inverter board's firmware image (a path or bytes), run on
+        :class:`~marsemu.plant.micro.MicroPlant` instead of the
+        :class:`~marsemu.plant.venus3.VenusMicro` model; a
+        :class:`~marsemu.plant.venus3.MicroSpec` picks the model's variant as
+        before.  ``micro_kwargs``: ``spec`` (a
+        :class:`~marsemu.plant.micro.MicroBoardSpec`), ``kwargs`` (for its
+        :class:`~marsemu.emulator.Emulator`), ``eeprom_path``,
+        ``llc_irq_divider``.
+
+        ``coded_stack``: every pack's EEPROM carries 1 at
+        :data:`D_BMS_SLAVE_FLAG` and the first pack's BMS key is held for
+        :attr:`CODING_KEY_PRESS`, so the stack runs as on units in the field:
+        a multi-pack master that rotates the packs.  It is coded about 10 s in.
 
         ``ch395``: put a CH395 Ethernet chip model on the control's SPI2
         (:class:`~marsemu.periph.ch395.Ch395`); the firmware's Modbus TCP server
         is then reachable on ``127.0.0.1``, port ``self.ch395.host_port``.
         """
+        self.coded_stack = coded_stack
+        if micro is not None and not isinstance(micro, MicroSpec):
+            self._micro_image = micro
+            self._micro_kwargs = dict(micro_kwargs or {})
+        else:
+            self._micro_image = None
+            if micro is not None:
+                kw["micro"] = micro
         super().__init__(control, bms, **kw)
         self.ch395 = None
         if ch395:
@@ -216,14 +253,24 @@ class VenusD(VenusBoard):
             self.ch395 = Ch395(machine, spi=machine.bus.get("SPI2"))
         if mppt is not None:
             from .mppt import firmware_mppt
-            self.mppt = firmware_mppt(self.sim, self.bus, mppt, self.pack, pv, parallel=self.parallel,
+            self.mppt = firmware_mppt(self.sim, self.bus, mppt, self.terminals, pv, parallel=self.parallel,
                                       kwargs=mppt_kwargs)
         else:
-            self.mppt = self.bus.attach(MpptNode(self.sim, self.pack, pv))
+            self.mppt = self.bus.attach(MpptNode(self.sim, self.terminals, pv))
         self.dc_sources.append(self.mppt)
+        if coded_stack:
+            delay, secs = self.CODING_KEY_PRESS
+            self.press_bms_key(secs, delay=delay)
+
+    def make_micro(self, stage, spec):
+        if self._micro_image is None:
+            return super().make_micro(stage, spec)
+        from .micro import firmware_micro
+        return firmware_micro(self.sim, self.bus, self._micro_image, self.pack, parallel=self.parallel,
+                              **self._micro_kwargs)
 
     def make_bms_front(self, emu, pack, index: int = 0):
-        return DBmsFrontEnd(emu, pack, self.BMS_AMPS_PER_COUNT, master=index == 0)
+        return DBmsFrontEnd(emu, pack, self.BMS_AMPS_PER_COUNT, master=index == 0 and not self.coded_stack)
 
     def status(self) -> dict:
         st = super().status()
