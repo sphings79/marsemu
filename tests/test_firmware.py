@@ -193,9 +193,10 @@ def test_venus_mini_with_its_inverter_and_dcdc_firmware():
     st = v.power.status
     try:
         v.run(15, until=lambda: st()["vbus"] > 380)
-        assert 380 < st()["vbus"] < 400 and v.dcdc.version == 269 and v.inverter.version == 276
+        assert 380 < st()["vbus"] < 400, "the DC/DC starts the bus from the battery"
         v.run(35, until=lambda: all(st()["relays"]))
         assert st()["relays"] == [1, 1, 1], "should connect after its relay test"
+        assert v.dcdc.version == 269 and v.inverter.version == 276
         v.run(15, until=lambda: v.ac_power > 750)
         assert 750 < v.ac_power < 900, "the phase detection's 800 W"
         v.run(40, until=lambda: v.inverter.mode == 0 and abs(house.grid()["A"]) < 100)

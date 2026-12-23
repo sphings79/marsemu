@@ -164,14 +164,16 @@ marsemu/
   c28x/       isa.py · semantics.py · cpu.py · cla.py · machine.py · f2803x*.py · iqmath.py · _c28x.c (accelerator)
   analysis/   gdbstub.py · trace.py · idle.py · b2500.py
   plant/      cosim.py · canbus.py · remote.py   (multi-MCU co-simulation)
-              venus3.py · venusd.py · venusa.py · venusce.py · jupiter.py · b2500.py · hmi.py · mppt.py · battery.py
+              venus3.py · venusd.py · venusa.py · venusce.py · venusmini.py · jupiter.py · b2500.py · hmi.py · battery.py
+              micro.py · miniboards.py · mppt.py   (power boards that run their own firmware)
               venus3_cli.py (whole-device commands, CT meter, HTTP house) · hmi_cli.py
   modbus.py · uartbridge.py · b2500bus.py · extmodule.py (a real Wi-Fi module on a serial port)
   ui/        session.py (a device run for the dashboard) · server.py · addon.py · static/ (the page)
   profiles.py · emulator.py · cli.py
   data/       register maps generated from SVD files
 ha_addon/     the Home Assistant add-on (config.yaml, Dockerfile)
-docs/         ui · use-cases · devices · interfaces · library (Python API) · internals · STATUS (firmware survey)
+docs/         ui · use-cases · devices · venusd-micro · venusmini-boards · interfaces · library (Python API) ·
+              internals · STATUS (firmware survey)
 tests/        unit tests · test_firmware.py (pytest -m firmware)
 tools/        svd2json.py · survey.py · compare_astrameter.py
 ```

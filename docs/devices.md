@@ -93,7 +93,7 @@ marsemu venusd CONTROL.bin BMS.bin --micro VNSD-0/Micro/116/*.bin               
 
 ## Venus A
 
-Control 148–151, BMS 109–115, and a model of the inverter board (Micro 1211, an
+Control 147–151, BMS 109–115, and a model of the inverter board (Micro 1211, an
 NS800RT that is not emulated) with its four PV inputs. The BMS has an
 **SH36735** front end (13 cells) and a bit-banged I2C EEPROM holding the
 pack's master marker; the inverter has 1450 W limits.
@@ -163,7 +163,7 @@ voltages at start, then coulomb counting), capacity, protections. The battery
 is two LFP cells of 314 Ah in series (6.4 V, 2009 Wh: the firmware's rated
 capacity); the DC/DC boosts it to the inverter.
 
-* **Control** (`venus-mini` profile, Control 309): the real firmware. It
+* **Control** (`venus-mini` profile, Control 301 and 309): the real firmware. It
   switches the FC41D's power with PA1 (off for 5 s at every boot, and to
   recover the module), so after a restart (`cd=61,rst=1`) the module boots
   again and the firmware sets up Wi-Fi and MQTT from scratch. Its settings
@@ -491,7 +491,7 @@ started the way the bootloader would; full images run the bootloader first.
 | `venus` | Venus C/E (HMG) control | STM32G474 | LPUART1 | reaches MQTT (~40 s for V153+, ~80–95 s before); whole device V154 |
 | `venus3` | Venus E 3.0 / A / D control | N32G457 | UART6 | reaches MQTT; whole device |
 | `jupiter` | Jupiter C/E (HMM/HMN), C Plus (JPLS-8H) | N32G45x | USART1 | reaches MQTT; whole device |
-| `venus-mini` | Venus E Mini (VNSEMINI) control, 309 | N32G45x | USART2 | reaches MQTT; whole device |
+| `venus-mini` | Venus E Mini (VNSEMINI) control, 301 and 309 | N32G45x | USART2 | reaches MQTT; whole device |
 | `ct00x` | CT002/CT003 (HME) | STM32F0-class | USART1 | reaches MQTT (the module claims the factory certificates) |
 | `hmi` | Saturn M microinverter (HMI-1/2/5/6/9/350/500), 132 | TMS320F28035 (C28x + CLA) | SCI-A | reaches MQTT (~22 s); whole device |
 | `aux` | BMS and other MCUs without an FC41D (N32) | – | – | boot; the Venus BMSes run fully with their front-end models |
