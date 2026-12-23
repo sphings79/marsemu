@@ -216,16 +216,27 @@ class VenusD(VenusBoard):
     CODING_KEY_PRESS = (2.0, 7.0)
 
     def __init__(self, control, bms, *, pv: Sequence[float] = (0, 0, 0, 0), mppt=None,
-                 mppt_kwargs: Optional[dict] = None, coded_stack: bool = False, **kw):
+                 mppt_kwargs: Optional[dict] = None, coded_stack: bool = False, ch395: bool = False,
+                 **kw):
         """``mppt``: the MPPT board's firmware image, run instead of the model.  ``micro``
         and ``micro_kwargs``: see :class:`~marsemu.plant.venus3.VenusBoard`.
 
         ``coded_stack``: every pack's EEPROM carries 1 at
         :data:`D_BMS_SLAVE_FLAG` and the first pack's BMS key is held for
         :attr:`CODING_KEY_PRESS`, so the stack runs as on units in the field:
-        a multi-pack master that rotates the packs.  It is coded about 10 s in."""
+        a multi-pack master that rotates the packs.  It is coded about 10 s in.
+
+        ``ch395``: put a CH395 Ethernet chip model on the control's SPI2
+        (:class:`~marsemu.periph.ch395.Ch395`); the firmware's Modbus TCP server
+        is then reachable on ``127.0.0.1``, port ``self.ch395.host_port``.
+        """
         self.coded_stack = coded_stack
         super().__init__(control, bms, **kw)
+        self.ch395 = None
+        if ch395:
+            from ..periph.ch395 import Ch395
+            machine = self.control.machine
+            self.ch395 = Ch395(machine, spi=machine.bus.get("SPI2"))
         if mppt is not None:
             from .mppt import firmware_mppt
             self.mppt = firmware_mppt(self.sim, self.bus, mppt, self.terminals, pv, parallel=self.parallel,
