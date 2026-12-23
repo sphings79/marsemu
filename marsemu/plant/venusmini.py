@@ -1,4 +1,5 @@
-"""Venus E Mini: the real control firmware with inverter, DC/DC and battery models.
+"""Venus E Mini: the real control firmware with the inverter and DC/DC boards
+(models, or their own firmware) and a battery model.
 
 The Mini (VNSEMINI-0) has three boards.  The control board ("PMU", N32G45x
 running uC/OS-III, FC41D on USART2) runs the Wi-Fi/MQTT/BLE side, the meter
@@ -9,14 +10,16 @@ talks to the other two over UARTs, not CAN:
 board      addr    UART    baud    here
 =========  ======  ======  ======  ===========================================
 control    0x80    -       -       real firmware (``venus-mini`` profile)
-inverter   0x81    UART4   19200   :class:`MiniInverter` (Micro 270 is an
-                                   STM32G474; it boots here, but at 1/40 of
-                                   real time, so its protocol and regulator
-                                   are modelled)
+inverter   0x81    UART4   19200   :class:`MiniInverter`, its protocol and
+                                   regulator, or :class:`FirmwareInverter`
 DC/DC      0x82    UART5   115200  :class:`MiniDcdc`, the battery side: cell
-                                   voltages, current, temperatures (no
-                                   firmware)
+                                   voltages, current, temperatures, or
+                                   :class:`FirmwareDcdc`
 =========  ======  ======  ======  ===========================================
+
+With both boards' images (``micro``, ``dcdc``) they run their firmware on
+:mod:`~marsemu.plant.miniboards`, at 0.1 to 0.2x real time; the protocol models
+run at 1.2x.
 
 (Baud rates from the firmware's BRR with APB1 at 36 MHz, HCLK/4.)
 
@@ -89,6 +92,7 @@ more than 15 W exported for three readings, and back when the charge power is
 from __future__ import annotations
 
 import logging
+import os
 import struct
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
@@ -501,10 +505,236 @@ class MiniDcdc(MiniBoard):
         return bytes(b)
 
 
+class _FirmwareBoard(UartDevice):
+    """A board that runs its own firmware: passes the control's bytes on to it
+    and the answers back, and reads both for the attributes the dashboard and
+    the status displays use."""
+
+    addr = 0
+    name = "board"
+    #: the board's UART towards the control
+    uart_name = ""
+
+    def __init__(self, emu):
+        self.emu = emu
+        self.log: List[tuple] = []
+        self.requests: Dict[int, int] = {}
+        self.replies = 0
+        self._to_board, self._from_board = FrameParser(), FrameParser()
+        #: called with (cmd, payload) of every answer
+        self.on_reply: List[Callable[[int, bytes], None]] = []
+        self.mcu = None
+        u = emu.machine.bus.get(UART_OF[self.addr])
+        u.device = self
+        self.attach(u)
+        emu.taps.pop(u.name, None)
+
+    def on_tx(self, data: bytes) -> None:
+        self.mcu.receive(self.uart_name, self.emu.time, data)
+        for src, dst, cmd, payload in self._to_board.feed(data):
+            if src == CONTROL and dst == self.addr:
+                self.requests[cmd] = self.requests.get(cmd, 0) + 1
+                self.log.append((round(self.emu.time, 3), cmd, payload.hex()))
+                if len(self.log) > 500:
+                    del self.log[:250]
+                self.handle(cmd, payload)
+
+    def from_board(self, t: float, data: bytes) -> None:
+        clock = self.emu.machine.clock
+        when = int(t * clock.hz)
+        if when <= clock.cycles:
+            self.uart.inject(data)
+        else:
+            clock.at(when, lambda: self.uart.inject(data), f"{self.name}-tx")
+        for src, dst, cmd, payload in self._from_board.feed(data):
+            if src == self.addr and dst == CONTROL:
+                self.replies += 1
+                self.answered(cmd, payload)
+                for fn in self.on_reply:
+                    fn(cmd, payload)
+
+    def handle(self, cmd: int, p: bytes) -> None:
+        """A request went by; the firmware answers it."""
+
+    def answered(self, cmd: int, p: bytes) -> None:
+        """An answer went by."""
+
+
+class FirmwareInverter(_FirmwareBoard):
+    """The inverter board running its firmware (see :mod:`~marsemu.plant.miniboards`),
+    with the attributes of :class:`MiniInverter`."""
+
+    addr = INVERTER
+    name = "inverter"
+    uart_name = "UART5"
+
+    def __init__(self, emu, limits: Optional[MiniLimits] = None):
+        super().__init__(emu)
+        self.limits = limits or MiniLimits()
+        self.blocks: Dict[int, bytearray] = {c: bytearray(n) for c, n in INV_BLOCKS.items()}
+        self.version = 0
+        self.mode = self.mode_power = self.grid_import = 0
+        self.meter_ok = self.mode_seen = False
+        self.state = 0                       # 1 charging, 2 discharging, as the firmware reports it
+        self.faults = (0,) * 6
+        self.reference = self.ac_power = self.dc_power = 0.0
+        self.connected = False
+        self.temp_c = 25.0
+        self.on_reference: List[Callable[[float, float], None]] = []
+
+    feed_in_limit = MiniInverter.feed_in_limit
+    charge_limit = MiniInverter.charge_limit
+
+    @property
+    def charging_state(self) -> bool:
+        return self.state == 1
+
+    def handle(self, cmd: int, p: bytes) -> None:
+        if cmd - 0x20 in INV_BLOCKS and 0x60 <= cmd:
+            n = INV_BLOCKS[cmd - 0x20]
+            self.blocks[cmd - 0x20][:] = p[:n].ljust(n, b"\0")
+        elif cmd == 0x21:
+            w = struct.unpack(">10h", p[:20].ljust(20, b"\0"))
+            self.grid_import, self.meter_ok = w[0], bool(w[9])
+        elif cmd == 0x72:
+            self.mode, self.mode_power = struct.unpack(">HH", p[:4].ljust(4, b"\0"))
+            self.mode_seen = True
+
+    def answered(self, cmd: int, p: bytes) -> None:
+        if cmd in INV_BLOCKS and len(p) >= INV_BLOCKS[cmd]:
+            self.blocks[cmd][:] = p[:INV_BLOCKS[cmd]]
+        elif cmd == 0x01 and len(p) >= INV_STATUS_LEN:
+            self.faults = struct.unpack_from(">6I", p, 4)
+            self.version = struct.unpack_from(">H", p, 32)[0]
+            self.state = struct.unpack_from(">H", p, 78)[0]
+
+
+class FirmwareDcdc(_FirmwareBoard):
+    """The DC/DC board running its firmware, with the attributes of :class:`MiniDcdc`."""
+
+    addr = DCDC
+    name = "dcdc"
+    uart_name = "USART3"
+
+    def __init__(self, emu, ambient_c: float = 25.0):
+        super().__init__(emu)
+        self.version = 0
+        self.switches = self.values = (0, 0, 0)
+        self.board_temp_c = ambient_c
+        self.faults = 0
+
+    on = MiniDcdc.on
+    discharge_allowed = MiniDcdc.discharge_allowed
+    charge_allowed = MiniDcdc.charge_allowed
+
+    def handle(self, cmd: int, p: bytes) -> None:
+        if cmd == 0x90:
+            w = struct.unpack(">6H", p[:12].ljust(12, b"\0"))
+            self.switches, self.values = w[:3], w[3:]
+
+    def answered(self, cmd: int, p: bytes) -> None:
+        if cmd == 0x80 and len(p) >= DCDC_REALTIME_LEN:
+            self.faults = struct.unpack_from(">H", p, 32)[0]
+            self.version = struct.unpack_from(">H", p, 36)[0]
+
+
+class MiniPower:
+    """Both boards with their firmware on one DC bus: starts them (each in
+    its own process unless ``parallel`` is off), carries bytes and board
+    states between them each slice, and applies the battery current."""
+
+    def __init__(self, control, sim: CoSim, pack: LfpPack, inverter_image, dcdc_image, *, stage: PowerStage,
+                 limits: Optional[MiniLimits] = None, parallel: bool = True, spec=None,
+                 eeprom_path: Optional[str] = None, inverter_kwargs: Optional[dict] = None,
+                 dcdc_kwargs: Optional[dict] = None):
+        from .miniboards import MiniPowerSpec, build_dcdc, build_inverter
+        from .remote import RemoteUartMcu
+        self.pack, self.stage = pack, stage
+        self.spec = spec or MiniPowerSpec(grid_v=stage.grid_v, grid_hz=stage.grid_hz, ambient_c=stage.ambient_c)
+        self.inverter = FirmwareInverter(control, limits)
+        self.dcdc = FirmwareDcdc(control, stage.ambient_c)
+        self._grid = {}
+        self._mean = [0.0, 0.0]            # s, battery J since the last mean
+
+        def image(x):
+            return open(x, "rb").read() if isinstance(x, (str, os.PathLike)) else bytes(x)
+        self.dcdc.mcu = RemoteUartMcu(
+            "dcdc", build_dcdc, (image(dcdc_image), {"profile": "aux-g4", **(dcdc_kwargs or {})}, self.spec),
+            {"USART3": self.dcdc.from_board, "UART5": lambda t, d: self.inverter.mcu.receive("USART1", t, d)},
+            state=self._dcdc_state, parallel=parallel)
+        self.inverter.mcu = RemoteUartMcu(
+            "inverter", build_inverter, (image(inverter_image), {"profile": "aux-g4", **(inverter_kwargs or {})},
+                                         self.spec, eeprom_path),
+            {"UART5": self.inverter.from_board, "USART1": lambda t, d: self.dcdc.mcu.receive("UART5", t, d)},
+            state=self._inverter_state, parallel=parallel)
+        self.conv = {"hz": 0.0, "bat": 0.0, "bus": 0.0}
+        self.inv = {"vbus": 0.0, "i_bat": 0.0, "discharge": 1, "off_grid": 1, "p_grid": 0.0, "p_load": 0.0,
+                    "relays": [0, 0, 0], "bypass": 0, "bridge": False, "seconds": 0.0}
+        sim.add_remote(self.dcdc.mcu)
+        sim.add_remote(self.inverter.mcu)
+
+    def set_grid(self, v: Optional[float] = None, hz: Optional[float] = None, present: Optional[bool] = None,
+                 load_w: Optional[float] = None) -> None:
+        """Change the grid's voltage or frequency, switch it off and on, or
+        set the load on the backup socket."""
+        for name, x in (("grid_v", v), ("grid_hz", hz), ("grid_present", present), ("load_w", load_w)):
+            if x is not None:
+                self._grid[name] = x
+                setattr(self.spec, name, x)
+
+    def _dcdc_state(self) -> dict:
+        p = self.pack
+        return {"cells_v": p.cell_voltages[:2], "cell_temp_c": p.temp_c, "vbus": self.inv["vbus"],
+                "i_bat": self.inv["i_bat"], "discharge": self.inv["discharge"], "off_grid": self.inv["off_grid"],
+                "board_temp_c": self.dcdc.board_temp_c}
+
+    def _inverter_state(self) -> dict:
+        p = self.pack
+        r = sum(c.r_ohm for c in p.cells)
+        grid, self._grid = self._grid, {}
+        return {"converter": self.conv, "vbat": p.voltage - p.current_a * r, "rbat": r, "temp_c": self.inverter.temp_c, "grid": grid}
+
+    def step(self, now: float, dt: float) -> None:
+        self.conv, self.inv = self.dcdc.mcu.report, self.inverter.mcu.report
+        inv, r = self.inverter, self.inv
+        self.pack.step(dt, r["i_bat"])
+        inv.ac_power = r["p_grid"] + r["p_load"] if r["relays"][2] else 0.0
+        # the battery current ripples at twice the grid's frequency: its mean over a grid period
+        m = self._mean
+        m[0] += dt
+        m[1] += r["i_bat"] * self.pack.voltage * dt
+        if m[0] * self.spec.grid_hz >= 0.999:
+            inv.dc_power = m[1] / m[0]
+            self._mean = [0.0, 0.0]
+        inv.connected = all(r["relays"])
+        if inv.reference != inv.ac_power:
+            inv.reference = inv.ac_power
+            for cb in inv.on_reference:
+                cb(inv.ac_power, inv.ac_power)
+        losses = max(0.0, -inv.dc_power - inv.ac_power)
+        ambient = self.stage.ambient_c
+        inv.temp_c += dt * (ambient + losses * self.spec.heat_k_per_w - inv.temp_c) / 300.0
+        self.dcdc.board_temp_c += dt * (ambient + losses * self.spec.heat_k_per_w - self.dcdc.board_temp_c) / 300.0
+
+    def status(self) -> dict:
+        r = self.inv
+        return {"vbus": round(r["vbus"], 1), "relays": r["relays"], "off_grid": bool(r["off_grid"]),
+                "backup_w": round(r["p_load"], 1), "grid_w": round(r["p_grid"], 1),
+                "llc_khz": round(self.conv["hz"] / 1000, 1),
+                "llc_drive": [round(self.conv["bat"], 2), round(self.conv["bus"], 2)],
+                "faults": [f"{x:x}" for x in self.inverter.faults] + [f"{self.dcdc.faults:x}"]}
+
+
 class VenusMini:
     """A Venus E Mini on one timeline: control firmware, inverter, DC/DC and
     battery models.  ``control_kwargs`` go to the control's
-    :class:`~marsemu.emulator.Emulator` (network, state_dir, ...)."""
+    :class:`~marsemu.emulator.Emulator` (network, state_dir, ...).
+
+    ``micro`` and ``dcdc``: the inverter's and the DC/DC's firmware images (a
+    path or bytes; both or neither, they share the DC bus), run on
+    :mod:`~marsemu.plant.miniboards` instead of the protocol models;
+    ``board_kwargs`` go to :class:`MiniPower` (``parallel``, ``spec``,
+    ``eeprom_path``, ...)."""
 
     CAPACITY_AH = CAPACITY_AH
     CELLS = CELLS
@@ -513,8 +743,13 @@ class VenusMini:
 
     def __init__(self, control, *, pack: Optional[LfpPack] = None, stage: Optional[PowerStage] = None,
                  limits: Optional[MiniLimits] = None, control_kwargs: Optional[dict] = None,
-                 slice_s: float = 0.005, realtime: bool = False, **_ignored):
+                 slice_s: Optional[float] = None, realtime: bool = False, micro=None, dcdc=None,
+                 board_kwargs: Optional[dict] = None, **_ignored):
         from ..emulator import Emulator
+        if (micro is None) != (dcdc is None):
+            raise ValueError("the Mini's inverter and DC/DC firmware run together: give both images or neither")
+        if slice_s is None:
+            slice_s = 0.005 if micro is None else 0.002
         self.sim = CoSim(slice_s=slice_s, realtime=realtime)
         self.pack = pack or LfpPack(cells_n=CELLS, capacity_ah=CAPACITY_AH)
         if all(c.r_ohm == 0.0008 for c in self.pack.cells) and self.pack.capacity_ah == CAPACITY_AH:
@@ -535,14 +770,22 @@ class VenusMini:
         self.control = Emulator(control, **kw)
         self.sim.add_emulator(self.control)
         stage = stage or mini_stage(self.pack.ambient_c)
-        self.micro = self.inverter = MiniInverter(self.control, self.sim, stage, limits)
-        self.dcdc = MiniDcdc(self.control, self.pack, ambient_c=stage.ambient_c)
-        self.inverter.enabled = self._battery_allows
-        self.inverter.dc_limit = self.dcdc.limit
+        #: both boards' firmware on the power-stage model, or None with the protocol models
+        self.power: Optional[MiniPower] = None
+        if micro is not None:
+            self.power = MiniPower(self.control, self.sim, self.pack, micro, dcdc, stage=stage, limits=limits,
+                                   **(board_kwargs or {}))
+            self.micro = self.inverter = self.power.inverter
+            self.dcdc = self.power.dcdc
+        else:
+            self.micro = self.inverter = MiniInverter(self.control, self.sim, stage, limits)
+            self.dcdc = MiniDcdc(self.control, self.pack, ambient_c=stage.ambient_c)
+            self.inverter.enabled = self._battery_allows
+            self.inverter.dc_limit = self.dcdc.limit
         #: the control's own view, from its last ``cd=01`` report (SOC in %, battery W)
         self.reported: Dict[str, float] = {}
         self.control.on("mqtt_publish", self._note_report)
-        self.sim.tickers.append(self._tick)
+        self.sim.tickers.append(self.power.step if self.power else self._tick)
         self._acc = 0.0
 
     def _note_report(self, topic: str, payload) -> None:
@@ -599,6 +842,7 @@ class VenusMini:
     def status(self) -> dict:
         inv = self.inverter
         soc = self.reported.get("soc")
+        extra = self.power.status() if self.power else {}
         return {
             "t": round(self.sim.now, 3), "ac_w": round(inv.ac_power, 1), "ref_w": round(inv.reference, 1),
             "dc_w": round(inv.dc_power, 1), "soc": round(self.pack.soc * 100, 2), "bms_soc": soc,
@@ -606,8 +850,8 @@ class VenusMini:
             "cells_v": [round(v, 3) for v in self.pack.cell_voltages],
             "limits": [round(inv.feed_in_limit()), -round(inv.charge_limit())], "connected": inv.connected,
             "mode": inv.mode, "mode_w": inv.mode_power, "grid_import_w": inv.grid_import, "meter_ok": inv.meter_ok,
-            "dcdc_on": self.dcdc.on, "temp_c": round(self.pack.temp_c, 1),
+            "dcdc_on": self.dcdc.on, "temp_c": round(self.pack.temp_c, 1), **extra,
         }
 
 
-__all__ = ["VenusMini", "mini_stage", "mini_ocv", "MiniInverter", "MiniDcdc", "MiniLimits", "FrameParser", "frame", "crc16", "ntc_raw"]
+__all__ = ["VenusMini", "MiniPower", "FirmwareInverter", "FirmwareDcdc", "mini_stage", "mini_ocv", "MiniInverter", "MiniDcdc", "MiniLimits", "FrameParser", "frame", "crc16", "ntc_raw"]

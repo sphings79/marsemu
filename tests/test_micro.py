@@ -135,3 +135,25 @@ def test_micro_view_decodes_commands_bms_and_the_firmwares_telemetry():
     assert v.bms_soc == 45.6 and v.bms_flags == 3 and v.bms_dis_i == 50.0
     assert v.connected and v.err1 == 0x80 and v.temp_inv == 30.0 and v.temp_llc == 31.0
     assert v.limits()[0] > 0
+
+
+def test_venus_e3_board_uses_its_own_scaling():
+    """The Venus E 3.0's inverter board: other sensor scales, and the second
+    differential channel measures the battery current."""
+    io = M.board_io(b"no divider constant")
+    assert io is M.IO_E3 and M.board_io(struct.pack("<f", 0.031636)) is M.IO_D
+    m = _g4()
+    plant = M.MicroPlant(_Emu(m), _Pack(), M.MicroBoardSpec(aux_w=528.0), io=io)
+    for _ in range(4):
+        plant._on_trigger(1)
+    v4, v5 = m.bus.get("ADC4").values, m.bus.get("ADC5").values
+    assert abs((v5[12] - 2048) * 0.05553481 - 52.8) < 0.06
+    assert abs((v5[9] - 2048) * 0.11909299 + 10.0) < 0.13
+    assert abs((v4[11] - 2048) * 0.11909299 / 2 + 10.0) < 0.07
+
+
+def test_only_modelled_boards_take_an_inverter_image():
+    import pytest
+    from marsemu.plant.venusa import VenusA
+    with pytest.raises(ValueError, match="not modelled"):
+        VenusA(b"", b"", micro=b"image")

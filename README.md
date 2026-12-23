@@ -190,11 +190,11 @@ To script it from Python, see [docs/library.md](docs/library.md).
 
 | Device | Command | Real firmware | Modelled |
 |---|---|---|---|
-| Venus E 3.0 | `venus3 CONTROL BMS` | control, BMS | inverter board, pack |
+| Venus E 3.0 | `venus3 CONTROL BMS [--micro MICRO]` | control, BMS; inverter board with its image | pack (and inverter without its image) |
 | Venus D | `venusd CONTROL BMS [--mppt MPPT] [--micro MICRO]` | control, BMS (one per pack); MPPT and inverter board with their images | packs (and inverter and MPPT without their images) |
 | Venus A | `venusa CONTROL BMS` | control, BMS (one per pack) | inverter with MPPT, packs |
 | Venus C/E | `venusce CONTROL BMS` | control, BMS | power stage at the control's pins |
-| Venus E Mini | `venusmini CONTROL` | control (with the battery management) | inverter, DC/DC, two-cell pack |
+| Venus E Mini | `venusmini CONTROL [--micro MICRO --dcdc DCDC]` | control (with the battery management); inverter and DC/DC boards with their images | two-cell pack (and inverter and DC/DC without their images) |
 | Jupiter C/E, C Plus | `jupiter CONTROL [BMS] [--mppt MPPT]` | control; C Plus: control, BMS, MPPT with their images | inverter (and BMS, MPPT without their images) |
 | B2500 v2 (HMA, HMJ) | `b2500 FIRMWARE` | the one MCU | front end, PV, outputs, microinverter |
 | B2500 v1 (HMB) | `b2500 FIRMWARE` | the one MCU | front end, PV, switched outputs |

@@ -201,26 +201,12 @@ class VenusD(VenusBoard):
     BMS_AMPS_PER_COUNT = D_BMS_AMPS_PER_COUNT
     CAPACITY_AH = 50.0
     MAX_PACKS = 9
+    MICRO_FIRMWARE = True
 
     def __init__(self, control, bms, *, pv: Sequence[float] = (0, 0, 0, 0), mppt=None,
-                 mppt_kwargs: Optional[dict] = None, micro=None, micro_kwargs: Optional[dict] = None, **kw):
-        """``mppt``: the MPPT board's firmware image, run instead of the model.
-
-        ``micro``: the inverter board's firmware image (a path or bytes), run on
-        :class:`~marsemu.plant.micro.MicroPlant` instead of the
-        :class:`~marsemu.plant.venus3.VenusMicro` model; a
-        :class:`~marsemu.plant.venus3.MicroSpec` picks the model's variant as
-        before.  ``micro_kwargs``: ``spec`` (a
-        :class:`~marsemu.plant.micro.MicroBoardSpec`), ``kwargs`` (for its
-        :class:`~marsemu.emulator.Emulator`), ``eeprom_path``,
-        ``llc_irq_divider``."""
-        if micro is not None and not isinstance(micro, MicroSpec):
-            self._micro_image = micro
-            self._micro_kwargs = dict(micro_kwargs or {})
-        else:
-            self._micro_image = None
-            if micro is not None:
-                kw["micro"] = micro
+                 mppt_kwargs: Optional[dict] = None, **kw):
+        """``mppt``: the MPPT board's firmware image, run instead of the model.  ``micro``
+        and ``micro_kwargs``: see :class:`~marsemu.plant.venus3.VenusBoard`."""
         super().__init__(control, bms, **kw)
         if mppt is not None:
             from .mppt import firmware_mppt
@@ -229,13 +215,6 @@ class VenusD(VenusBoard):
         else:
             self.mppt = self.bus.attach(MpptNode(self.sim, self.pack, pv))
         self.dc_sources.append(self.mppt)
-
-    def make_micro(self, stage, spec):
-        if self._micro_image is None:
-            return super().make_micro(stage, spec)
-        from .micro import firmware_micro
-        return firmware_micro(self.sim, self.bus, self._micro_image, self.pack, parallel=self.parallel,
-                              **self._micro_kwargs)
 
     def make_bms_front(self, emu, pack, index: int = 0):
         return DBmsFrontEnd(emu, pack, self.BMS_AMPS_PER_COUNT, master=index == 0)
