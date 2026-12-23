@@ -649,3 +649,20 @@ def test_venus_micro_telemetry_reports_the_grid_permit_while_idle():
     sim, bus, ctl, micro = _micro()
     assert not micro.connected
     assert struct.unpack_from("<H", micro.telemetry(), 0x16)[0] == 1
+
+
+def test_stacked_packs_in_the_same_state_share_power_only_through_closed_mosfets():
+    from types import SimpleNamespace
+    from marsemu.plant.venus3 import VenusBoard
+    packs = [LfpPack(cells_n=16, capacity_ah=50, soc=0.85) for _ in range(3)]
+    mos = [{"charge": False, "discharge": False}, {"charge": False, "discharge": True},
+           {"charge": True, "discharge": True}]
+    board = SimpleNamespace(_key_press=None, fronts=[None] * 3, _acc=0.0, packs=packs, pack=packs[0],
+                            micro=SimpleNamespace(step=lambda now, dt: None, dc_power=1000.0),
+                            dc_sources=[], mos_all=lambda: mos, charge_blocked=False, _v_bus=None)
+    VenusBoard._tick(board, 0.0, 0.01)
+    assert [p.current_a > 0 for p in packs] == [False, False, True]   # equal packs are not the same pack
+    assert abs(packs[2].current_a * packs[2].voltage - 1000.0) < 5.0         # all of it, once
+    board.micro.dc_power = -1000.0
+    VenusBoard._tick(board, 0.01, 0.01)
+    assert [p.current_a < 0 for p in packs] == [False, True, True]
