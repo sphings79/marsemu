@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, List, Optional
 
 from ..fc41d.module import Fc41dConfig
+from ..fc41d.options import add_network_options, forward_ports, network_config
 
 log = logging.getLogger("emu.venus3")
 
@@ -454,6 +455,8 @@ def _add(sub, cmd: str, model: str) -> None:
                             "server on this port of 127.0.0.1")
     v.add_argument("--realtime", action="store_true", help="never run ahead of wall-clock time")
     v.add_argument("--at", action="store_true", help="print the AT conversation with the Wi-Fi module")
+    v.add_argument("--fc41d-firmware", metavar="FILE",
+                   help="run the Wi-Fi module's own firmware (an FC41D .rbl package) instead of the FC41D model")
     v.add_argument("--module-serial", metavar="PORT[@BAUD]",
                    help="a real Wi-Fi module on this serial port instead of the FC41D model "
                         "(e.g. /dev/ttyUSB0, socket://host:port); use with --realtime")
@@ -468,6 +471,7 @@ def _add(sub, cmd: str, model: str) -> None:
                    help="BLE MAC of the Wi-Fi module; the device's MQTT topic id derives from it, so give "
                         "every device on one broker its own (default %(default)s)")
     v.add_argument("--wifi-mac", default=Fc41dConfig.wifi_mac, help="Wi-Fi MAC of the module (default %(default)s)")
+    add_network_options(v)
     v.add_argument("--sockets", choices=["offline", "real"], default="offline",
                    help="real: the device's own UDP services (e.g. the Local API) listen on this host")
     v.add_argument("--listen-offset", type=int, default=0, metavar="N",
@@ -539,11 +543,14 @@ def cmd_venus3(args) -> int:
         else (args.control, args.bms)
     v = cls(*images, pack=pack, stage=stage, realtime=args.realtime,
             control_kwargs={"network": net, "state_dir": args.state_dir, "external_module": args.module_serial,
-                            "fc41d": Fc41dConfig(ble_mac=args.ble_mac, wifi_mac=args.wifi_mac)},
+                            "fc41d_firmware": args.fc41d_firmware,
+                            "fc41d": Fc41dConfig(ble_mac=args.ble_mac, wifi_mac=args.wifi_mac,
+                                                 **network_config(args))},
             parallel=not args.serial, **extra)
     mppt = getattr(v, "mppt", None)
     set_pv = v.set_pv if hasattr(v, "set_pv") else (mppt.set_pv if mppt else None)
     e = v.control
+    forward_ports(e, args.module_port)
     meter = connect_house(v, house, args.meter, args.ct_mac)
     if args.ble_port:
         from ..cli import BleBridge

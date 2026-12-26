@@ -311,12 +311,96 @@ marsemu decode-bus 127.0.0.1:7005          # also works against a real B2500 beh
  "power_w": 336, "temps_c": [25, 25, 25, 25, 25], "state_bits": 131, "soc": 50, "kn_wh": 1792, "device_id": "…"}
 ```
 
+## The Wi-Fi module's own firmware
+
+By default marsemu answers the firmware's AT commands itself. With
+`--fc41d-firmware FILE` it runs the FC41D's own firmware instead: an emulated
+BK7231N executes the unmodified image from an `.rbl` package (the archives
+keep them under `<device type>/FC41D/<version>/`), next to the MCU and on the
+same clock.
+
+```bash
+marsemu info 202512040647_fc41d_VNSE3-0_….rbl
+marsemu run CONTROL.bin --fc41d-firmware 202512040647_fc41d_VNSE3-0_….rbl --at
+marsemu venus3 CONTROL.bin BMS.bin --fc41d-firmware 202512040647_fc41d_VNSE3-0_….rbl
+```
+
+It is an option of `run` and of every whole-device command, and the dashboard
+offers the packages it finds in the firmware folder. `--mqtt`, `--http`,
+`--sockets`, `--meter`, the BLE options and `--state-dir` work as they do with
+the model: the module joins an emulated access point, its TLS, MQTT and HTTP
+connections end inside marsemu, and what they carry takes the same way from
+there. What to know:
+
+* The module's answers, timing and quirks are the firmware's. `--at` prints both
+  sides; `-vv` adds the module's log (its second UART).
+* On `AT+QWLANOTA` the module downloads the package, restarts and runs the new
+  firmware, if the URL is answered (`--http-rule 'module.rbl=@NEW.rbl'` with `run`). With `--state-dir` it stays
+  updated until you give another package. A firmware that checks signatures
+  (202506241541 and later) takes only a signed package, such as the HMI-5's
+  202512040649, and answers `ERROR` to others.
+* The module is on the network about three seconds after it starts, and firmware
+  that misses the message goes online at its own next try. The Jupiter's (143)
+  takes about 95 virtual seconds for that; with the model, marsemu repeats the message.
+* The first start of a module takes a few seconds longer: marsemu stores the
+  Wi-Fi network with the module's own commands, as the app would have.
+* The module adds about 0.4 s of computing per virtual second while it joins
+  Wi-Fi (its firmware derives the WPA2 key in software) or opens a TLS connection,
+  and less than 0.1 s otherwise, to what the MCU takes. That is with marsemu's C helper, which is
+  built at install time if there is a C compiler; without it, about twice as much.
+* A package for another chip is refused, such as the SMR-0's: that meter runs on
+  a BK7258 and has no separate MCU.
+
+### Replacement firmware for the module (ESPHome)
+
+A LibreTiny build that speaks the same AT commands, such as
+[marsmod](https://github.com/tomquist/marsmod), runs the same way: pass the
+`image_bk7231n_app.ota.rbl` of the build (not the UF2). The network is part of
+such a build, so give marsemu the same name and password:
+
+```bash
+marsemu b2500 FIRMWARE.bin --fc41d-firmware image_bk7231n_app.ota.rbl \
+    --ssid MyNetwork --wifi-password MyPassword --module-port 6053 --module-port 8892
+esphome logs my-module.yaml --device 127.0.0.1       # the module's own API
+```
+
+* `--module-port [[HOST:]PORT:]MODULE_PORT` makes a TCP port of the module
+  reachable on this computer: 6053 is ESPHome's native API (Home Assistant,
+  `esphome logs`), 8892 its updates (`esphome upload`). Without HOST only this
+  computer can connect. Use `--realtime` with them.
+* These builds check the cloud's certificate against the CA certificate that the
+  MCU uploads. marsemu's servers can't have one from there, so the module gets
+  marsemu's own CA instead while the MCU sends its. The MCU doesn't notice.
+* To try the change from Quectel's firmware, start with that and let the MCU
+  send `AT+QWLANOTA` for a URL that `--http-rule` answers with the build.
+* The build's fallback access point starts, but nothing can join it: an image
+  without a network built in stays offline.
+* `tools/compare_modules.py` runs the same MCU firmware with Quectel's and with
+  the replacement and prints a table: how long until it is online, how many
+  requests it answers, and how long it takes to recover from broker, DNS, HTTP
+  and Wi-Fi failures, packet loss and restarts. Run it for every new build:
+
+  ```bash
+  python tools/compare_modules.py B2500.bin --module QUECTEL.rbl --module image_bk7231n_app.ota.rbl \
+      --ssid MyNetwork --wifi-password MyPassword
+  ```
+
+  Not everything that looks like a fault of the replacement is one: the MCU's
+  firmware has its own, and they show with Quectel's module as well.
+* Give each device the profile made for it. The same `cd=` number can mean
+  something else on another device: `cd=28` is a status request on the B2500 and
+  restarts a Venus.
+
+What this can't show: the radio (range, Wi-Fi and Bluetooth sharing the
+antenna), its calibration, the supply voltage, wear of the flash, and how real
+routers and phones behave.
+
 ## A real Wi-Fi module
 
 `--module-serial PORT` connects the FC41D UART to a serial port instead of
 the module model: the firmware then talks to real hardware, for example a
 Quectel FC41D on the FC41D-TE-B eval kit (stock, or a replacement firmware
-such as ESPHome's `hame_at`) through its USB serial adapter. Wi-Fi, MQTT,
+such as [marsmod](https://github.com/tomquist/marsmod)) through its USB serial adapter. Wi-Fi, MQTT,
 HTTP, sockets and BLE are then the module's; `--mqtt`, `--http`, `--meter`
 and the automatic self-consumption setup no longer apply.
 

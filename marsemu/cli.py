@@ -15,6 +15,7 @@ import time
 from . import __version__
 from .emulator import Emulator
 from .fc41d.module import Fc41dConfig
+from .fc41d.options import add_network_options, forward_ports, network_config
 from .fc41d.net import Network
 from .profiles import PROFILES, default_device_type, detect, find_type_tables, load_base, ota_header, strip_header
 
@@ -57,10 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--uid", help="MCU unique ID as 24 hex digits (default: derived from the image)")
     r.add_argument("--ble-mac", help=f"BLE MAC reported by the FC41D (default: {DEFAULT_BLE_MAC})")
     r.add_argument("--wifi-mac", help=f"Wi-Fi MAC reported by the FC41D (default: {DEFAULT_WIFI_MAC})")
-    r.add_argument("--ssid", default="EmuNet")
+    add_network_options(r)
     r.add_argument("--no-wifi", action="store_true", help="module starts without stored Wi-Fi credentials")
     r.add_argument("--fc41d-version", default="FC41DAAR18A04M02_HM.bin_202409090159")
     r.add_argument("--fc41d-uart", help="UART the FC41D is on, e.g. USART1 (default: profile / auto-detect)")
+    r.add_argument("--fc41d-firmware", metavar="FILE",
+                   help="run the Wi-Fi module's own firmware (an FC41D .rbl package) instead of the FC41D model")
     r.add_argument("--module-serial", metavar="PORT[@BAUD]",
                    help="a real Wi-Fi module on this serial port instead of the FC41D model "
                         "(e.g. /dev/ttyUSB0, socket://host:port); use with --realtime")
@@ -131,6 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     u.add_argument("--load", type=float, default=400.0, help="house load, W")
     u.add_argument("--soc", type=float, default=50.0, help="state of charge at start, %%")
     u.add_argument("--speed", type=float, default=1.0, help="emulated seconds per second at most (0: as fast as possible)")
+    add_network_options(u)
     u.add_argument("--no-upload", action="store_true", help="don't accept firmware uploads in the dashboard")
     u.add_argument("-v", "--verbose", action="count", default=0)
 
@@ -247,7 +251,7 @@ class BleBridge:
             mod.post(mod.ble_connect)
             while True:
                 try:
-                    d = c.recv(512)
+                    d = c.recv(509)     # what fits into one write
                 except OSError:
                     d = b""
                 if not d:
@@ -421,12 +425,13 @@ def cmd_run(args) -> int:
             st, _, body = resp.partition(":")
             status, body = int(st or 200), body.encode()
         net.add_http_rule(pat, status, body)
-    cfg = Fc41dConfig(version=args.fc41d_version, ble_mac=args.ble_mac, wifi_mac=args.wifi_mac, ssid=args.ssid,
-                      wifi_provisioned=not args.no_wifi)
+    cfg = Fc41dConfig(version=args.fc41d_version, ble_mac=args.ble_mac, wifi_mac=args.wifi_mac,
+                      **network_config(args), wifi_provisioned=not args.no_wifi)
     emu = Emulator(args.firmware, profile=args.profile, network=net, fc41d=cfg, state_dir=args.state_dir,
                    uid=bytes.fromhex(args.uid) if args.uid else None, watchdog=not args.no_watchdog,
                    fc41d_uart=args.fc41d_uart, device_type=args.device_type,
-                   external_module=args.module_serial)
+                   external_module=args.module_serial, fc41d_firmware=args.fc41d_firmware)
+    forward_ports(emu, args.module_port)
     m = emu.machine
     print(f"firmware {args.firmware}: profile {emu.profile.name} ({emu.profile.description}), "
           f"linked at 0x{emu.base:08x}", flush=True)
@@ -558,11 +563,28 @@ def c28x_image_info(path: str, raw: bytes, prof) -> dict:
     }
 
 
+def module_image_info(path: str, raw: bytes) -> Optional[dict]:
+    """``marsemu info`` for a Wi-Fi module's firmware package (.rbl); None for anything else."""
+    from .bk7231n import rbl
+    from .fc41d.firmware import UnsupportedModuleFirmware, image_version, load_image
+    if not rbl.is_rbl(raw):
+        return None
+    info = {"file": path, "size": len(raw), "profile": "fc41d"}
+    try:
+        image = load_image(raw)
+    except UnsupportedModuleFirmware as e:
+        return {**info, "supported": False, "error": str(e)}
+    return {**info, "cpu": "BK7231N (ARM968E-S)", "supported": True, "version": image_version(image)}
+
+
 def image_info(path: str) -> dict:
     """What ``marsemu info`` prints for one image: profile, load address,
     device types, BLE name and MQTT prefixes."""
     with open(path, "rb") as f:
         raw = f.read()
+    module = module_image_info(path, raw)
+    if module:
+        return module
     header = ota_header(raw)
     img = strip_header(raw)
     prof = detect(img, path)
@@ -604,7 +626,8 @@ def cmd_ui(args) -> int:
     app = UiApp(fw_dir, state_dir=args.state_dir, meter=args.meter, allow_upload=not args.no_upload,
                 network=lambda: Network(mqtt=args.mqtt, broker=broker, broker_auth=auth),
                 defaults={"pv": [float(x) for x in args.pv.split(",")], "load": args.load, "soc": args.soc,
-                          "speed": args.speed})
+                          "speed": args.speed},
+                module=network_config(args), module_ports=args.module_port)
     serve(app, args.host, args.port)
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     print(f"marsemu dashboard at http://{shown}:{args.port}/  (firmware folder: {fw_dir})", flush=True)

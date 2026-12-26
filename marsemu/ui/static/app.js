@@ -43,7 +43,8 @@ let layoutKey = "";
 function fromSnap(sn) {
   SN = sn;
   // a CT002 and a CT003 share the model but not the drawing: the meter's source picks it
-  const key = sn.model + "|" + (sn.meter ? sn.meter.source : "") + (sn.mppt && sn.mppt.real ? "|mppt" : "");
+  const key = sn.model + "|" + (sn.meter ? sn.meter.source : "") + (sn.mppt && sn.mppt.real ? "|mppt" : "") + (sn.fc41d && sn.fc41d.real ? "|fc41d" : "");
+  OUTSIDE.fc41d.kind = sn.fc41d && sn.fc41d.real ? "real" : "model";
   if (sn.model !== MODEL || key !== layoutKey) { layoutKey = key; buildLayout(sn.model, sn.channels); }
   S.t = sn.t; S.load = sn.load; S.grid = sn.grid; S.ac = sn.ac; S.f = sn.faults; S.ext = sn.ext || [];
   if (!sn.pack) {                       // the CT meter and the HMI: no pack
@@ -169,7 +170,7 @@ function chip(key, title) {
   V.mcuD = el("text", { class: "sub", x: c.x + 9, y: c.y + c.h - 9 }, g, "");
 }
 function drawOutside() {
-  V.fc = valText("fc41d", 9, 34, "sub");
+  V.fc = valText("fc41d", 9, COMP.fc41d.kind === "real" ? 41 : 34, "sub");   // below the badge
   V.house = valText("house", 9, 44); V.houses = valText("house", 9, 60, "sub");
   V.ct = valText("ct", 9, 37, "sub");
   V.broker = valText("broker", 9, 33, "sub"); V.phone = valText("phone", 9, 33, "sub");
@@ -486,7 +487,7 @@ function buildCt() {
   V.flash = valText("flash", 9, 34, "sub"); V.flash2 = valText("flash", 9, 46, "sub");
   for (const k of ["A", "B", "C"]) { V["cl" + k] = valText("clamp" + k, 9, 36); V["cl" + k + "2"] = valText("clamp" + k, 9, 50, "sub"); }
   for (let k = 1; k <= 3; k++) { V["bat" + k] = valText("bat" + k, 9, 38); V["bat" + k + "s"] = valText("bat" + k, 9, 56, "sub"); V["bat" + k + "t"] = valText("bat" + k, 9, 72, "sub"); }
-  V.fc = valText("fc41d", 9, 34, "sub");
+  V.fc = valText("fc41d", 9, COMP.fc41d.kind === "real" ? 41 : 34, "sub");   // below the badge
   V.broker = valText("broker", 9, 33, "sub"); V.phone = valText("phone", 9, 33, "sub");
   silBox(487, 160, 156, 70, [p1 ? "USART1 · USART3 (P1)" : "USART1 · SPI (BL09xx)", "", "", "", "", ""], "mcu");
   silBox(624, 10, 120, 24, ["", ""], "fc");
@@ -537,7 +538,7 @@ function buildHmi() {
   V.unf = valText("unf", 9, 40); V.unfs = valText("unf", 9, 58, "sub");
   V.relay = valText("relay", 9, 36, "sub");
   V.eep = valText("eeprom", 9, 34, "sub");
-  V.fc = valText("fc41d", 9, 34, "sub");
+  V.fc = valText("fc41d", 9, COMP.fc41d.kind === "real" ? 41 : 34, "sub");   // below the badge
   V.house = valText("house", 9, 44); V.houses = valText("house", 9, 60, "sub");
   V.broker = valText("broker", 9, 33, "sub"); V.phone = valText("phone", 9, 33, "sub");
   el("text", { class: "ext-lab", x: 1090, y: 672, "text-anchor": "middle" }, compsG, "GRID");
@@ -1106,6 +1107,7 @@ const TITLES = {
     house: ["House", "The load the microinverter's output lowers.", "ext"] },
   "CT002 / CT003": { mcu: ["STM32F0 meter", "Runs the unmodified CT firmware: answers the batteries' UDP polls, reports over MQTT and HTTP.", "real"] },
 };
+const FC41D_REAL = ["FC41D Wi‑Fi/BLE module", "Runs the module's own unmodified firmware on an emulated BK7231N. The radio, the access point and the servers behind it are models.", "real"];
 const CHMAP_V = { mcu: null, fc41d: ["UART6", "USART1", "USART2", "LPUART1", "SCIA", "UDP", "MQTT", "RF", "BLE"], fly1: ["EVT"], fly2: ["EVT"], unf: ["EVT"], panel1: ["EVT"], panel2: ["EVT"], mppt: ["CAN"], relay: ["FW"], bridge: ["FW"], dcbus: ["FW"], llc: ["FW"],
   flash: ["FW"], clampA: ["P1", "SPI", "UDP"], clampB: ["P1", "SPI", "UDP"], clampC: ["P1", "SPI", "UDP"], bat1: ["UDP"], bat2: ["UDP"], bat3: ["UDP"], micro: ["CAN", "UART4"], bms: ["CAN", "UART5", "ALARM"], afe: ["CAN", "UART5"], pack: ["CAN", "UART5", "ALARM"], fets: ["CAN", "UART5", "ALARM"], eeprom: ["FW"], rs485: ["FW"], modbus: ["FW"], ct: ["RF"], broker: ["MQTT"], phone: ["BLE"], house: ["EVT"] };
 const CHMAP = { mcu: null, fc41d: ["USART1", "MQTT", "RF", "BLE"], afe: ["I2C2", "ALARM"], pack: ["I2C2", "UART5", "ALARM"], fets: ["I2C2", "ALARM"], extp: ["UART5"], ct: ["RF"], broker: ["MQTT"], phone: ["BLE"], inv: ["FW", "EVT"], house: ["EVT"], out1: ["FW"], out2: ["FW"], pv1: ["FW", "EVT"], pv2: ["FW", "EVT"], panel1: ["EVT"], panel2: ["EVT"] };
@@ -1127,7 +1129,7 @@ function flags(list) { return `<div class="flags">${list.map(([n, on, bad]) => `
 function inspector() {
   if (!SN) { $("ibody").innerHTML = '<div class="empty">Start a device to inspect it.</div>'; return; }
   const dd = MODEL === "B2500" ? DESC : DESC_V;
-  const d = (sel === "mppt" && SN.mppt && SN.mppt.real ? MPPT_REAL : null) || (TITLES[MODEL] || {})[sel] || dd[sel] || dd.mcu,
+  const d = (sel === "fc41d" && SN.fc41d && SN.fc41d.real ? FC41D_REAL : null) || (sel === "mppt" && SN.mppt && SN.mppt.real ? MPPT_REAL : null) || (TITLES[MODEL] || {})[sel] || dd[sel] || dd.mcu,
     kind = d[2], r = SN.mcu.regs || {};
   let h = `<div class="ititle"><div><h2>${d[0]}</h2><p>${d[1]}</p></div><span class="badge ${kind}">${kind === "real" ? "real firmware" : kind === "ext" ? "outside the box" : "model"}</span></div>`;
   if (MODEL !== "B2500") {
@@ -1796,7 +1798,7 @@ let bmsFor = null;   // the control image the BMS choice was made for
 function renderImages() {
   const box = $("imgs");
   const devs = images.filter((i) => i.role === "device"), bmss = images.filter((i) => i.role === "bms");
-  const mppts = images.filter((i) => i.role === "mppt");
+  const mppts = images.filter((i) => i.role === "mppt"), modules = images.filter((i) => i.role === "fc41d");
   if (!devs.length) box.innerHTML = '<div class="empty">No firmware images in the firmware folder yet.</div>';
   else box.innerHTML = devs.map((im) => `<button class="img" data-img="${esc(im.name)}" aria-pressed="${im.name === chosen}" ${im.supported ? "" : "disabled"}>
       <small class="${im.supported ? "ok" : ""}">${esc(im.supported ? im.model : "not yet")}</small>
@@ -1832,6 +1834,12 @@ function renderImages() {
     $("mpptSel").innerHTML = '<option value="">none: the MPPT model</option>' + mppts.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join("");
     if (mppts.some((b) => b.name === cur)) $("mpptSel").value = cur;
   }
+  $("fcPick").hidden = !modules.length;
+  if (modules.length) {
+    const cur = $("fcSel").value;
+    $("fcSel").innerHTML = '<option value="">none: the FC41D model</option>' + modules.map((b) => `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join("");
+    if (modules.some((b) => b.name === cur)) $("fcSel").value = cur;
+  }
   const pvIn = !ch || ch.pv_inputs > 0, ct = !!(ch && ch.model === "CT002 / CT003");
   const pv4 = !!(ch && ch.pv_inputs >= 4);
   $("oPvA").parentElement.hidden = !pvIn; $("oPvB").parentElement.hidden = !pvIn;
@@ -1865,6 +1873,7 @@ $("startBtn").addEventListener("click", async () => {
     const ch = images.find((i) => i.name === chosen);
     await post("api/start", { image: chosen, bms: ch && (ch.needs_bms || ch.bms_optional) ? $("bmsSel").value || undefined : undefined,
       mppt: ch && ch.mppt_optional && !$("mpptPick").hidden ? $("mpptSel").value || undefined : undefined,
+      fc41d: $("fcSel").value || undefined,
       pv: [+$("oPvA").value, +$("oPvB").value, ...(ch && ch.pv_inputs >= 4 ? [+$("oPvC").value, +$("oPvD").value] : [])], load: +$("oLoadS").value, soc: +$("oSoc").value,
       packs: ch && ch.packs ? +$("oPacks").value : undefined, batteries: ch && ch.model === "CT002 / CT003" ? +$("oBats2").value : undefined });
     // don't wait for the stream to tell: a proxy (Home Assistant's ingress, a phone that

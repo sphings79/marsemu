@@ -21,6 +21,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
+from ..fc41d.options import add_network_options, network_config
+
 log = logging.getLogger("emu.hmi")
 
 
@@ -45,12 +47,15 @@ def add_parser(sub) -> None:
                    help="serve SCIA or LINA (the debug console) on a TCP port")
     v.add_argument("--realtime", action="store_true", help="never run ahead of wall-clock time")
     v.add_argument("--at", action="store_true", help="print the AT conversation with the Wi-Fi module")
+    v.add_argument("--fc41d-firmware", metavar="FILE",
+                   help="run the Wi-Fi module's own firmware (an FC41D .rbl package) instead of the FC41D model")
     v.add_argument("--module-serial", metavar="PORT[@BAUD]",
                    help="a real Wi-Fi module on this serial port instead of the FC41D model")
     v.add_argument("--mqtt", choices=["offline", "broker"], default="offline",
                    help="broker: connect the device to --broker (e.g. for hm2mqtt)")
     v.add_argument("--broker", default="127.0.0.1:1883")
     v.add_argument("--broker-auth", help="user:password")
+    add_network_options(v)
     v.add_argument("--status-every", type=float, default=5.0, help="print a status line every N virtual seconds")
     v.add_argument("--json-log", metavar="FILE", help="write status lines as JSON")
     v.add_argument("-v", "--verbose", action="count", default=0)
@@ -108,7 +113,9 @@ def serve_http(port: int, device) -> ThreadingHTTPServer:
 
 
 def cmd_hmi(args) -> int:
+    from ..fc41d.module import Fc41dConfig
     from ..fc41d.net import Network
+    from ..fc41d.options import forward_ports
     from .hmi import Hmi
 
     logging.basicConfig(level=logging.WARNING - 10 * min(args.verbose, 2),
@@ -119,8 +126,11 @@ def cmd_hmi(args) -> int:
                   broker_auth=tuple(args.broker_auth.split(":", 1)) if args.broker_auth else None)
     dev = Hmi(args.firmware, pv=[float(x) for x in args.pv.split(",")], voc=[float(x) for x in args.voc.split(",")],
               grid_v=args.grid_v, grid_hz=args.grid_hz, ambient_c=args.temp, realtime=args.realtime,
-              control_kwargs={"network": net, "state_dir": args.state_dir, "external_module": args.module_serial})
+              control_kwargs={"network": net, "state_dir": args.state_dir, "external_module": args.module_serial,
+                            "fc41d_firmware": args.fc41d_firmware,
+                            "fc41d": Fc41dConfig(**network_config(args))})
     e = dev.control
+    forward_ports(e, args.module_port)
     if args.ble_port:
         from ..cli import BleBridge
         BleBridge(e, args.ble_port)

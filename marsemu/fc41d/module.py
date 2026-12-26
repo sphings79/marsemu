@@ -40,16 +40,9 @@ def topic_matches(pattern: str, topic: str) -> bool:
 
 
 def cert_checksum(data: bytes) -> int:
-    """16-bit checksum the Hame FC41D firmware reports for stored certificates.
-
-    The exact algorithm is not known yet (CRC-16/CCITT-FALSE is used); with a
-    wrong value firmwares simply delete and re-upload their certificate."""
-    crc = 0xFFFF
-    for b in data:
-        crc ^= b << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
+    """16-bit checksum the Hame FC41D firmware reports for stored certificates:
+    the sum of their bytes (as its own firmware answers in emulation)."""
+    return sum(data) & 0xFFFF
 
 
 def split_args(s: str) -> List[str]:
@@ -89,6 +82,8 @@ class Fc41dConfig:
     ble_mac: str = "c8:47:8c:00:00:02"
     ssid: str = "EmuNet"
     password: str = "emulator"
+    #: these two were asked for: a build with its own network gets them, whatever the saved state says
+    network_given: bool = False
     rssi: int = -48
     ip: str = "192.168.1.50"
     gateway: str = "192.168.1.1"
@@ -234,6 +229,7 @@ class Fc41d(UartDevice):
         self.last_cmd_t = 0.0
         self.boot_t = self.m.clock.seconds
         self.wifi_asked = False
+        self.wifi_held = False
         self.net_activity_t = 0.0
         self.ip_t = 0.0
         self.reannounced = 0
@@ -557,9 +553,12 @@ class Fc41d(UartDevice):
         since_boot = (self.m.clock.seconds - self.boot_t) * 1000
         if (idle < self.cfg.wifi_idle_ms or self.raw_wait is not None) and since_boot < self.cfg.wifi_max_ms \
                 and not self.wifi_asked:
+            self.wifi_held = True
             self.later(100, self._wifi_autojoin, "wifi")
             return
-        self._wifi_connected()
+        # A real module has had its address for a while when the firmware asks
+        # after a join that was held back; some open MQTT within 10 ms.
+        self._wifi_connected(0 if self.wifi_held and self.wifi_asked else 300)
 
     def _net_used(self) -> None:
         self.net_activity_t = self.m.clock.seconds
@@ -580,13 +579,16 @@ class Fc41d(UartDevice):
         self.ip_t = self.m.clock.seconds
         self.later(self.cfg.wifi_reannounce_ms, self._reannounce_check, "wifi-re")
 
-    def _wifi_connected(self) -> None:
+    def _wifi_connected(self, dhcp_ms: int = 300) -> None:
         if self.wifi_up:
             return
         self.wifi_up = True
         self.urc("+QSTASTAT:WLAN_CONNECTED")
-        self.later(300, self._got_ip, "dhcp")
         self.emit("wifi", "connected")
+        if dhcp_ms:
+            self.later(dhcp_ms, self._got_ip, "dhcp")
+        else:
+            self._got_ip()
 
     def _got_ip(self) -> None:
         self.got_ip = True
